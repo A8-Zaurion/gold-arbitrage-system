@@ -997,8 +997,8 @@ def _sig_worker():
 # ================================================================
 # 日级趋势引擎（与秒级价差并行，独立记账）
 #
-# 逻辑：ETF 相对 COMEX 的【日级背离】z <= -1.5 -> 次日开盘买入，持 3 天
-# 依据：397 天回测，32 次信号，胜率 62.5%，单次 +1.03%，t=2.79
+# 逻辑：ETF 相对 COMEX 的【日级背离】z <= -1.2 -> 次日开盘买入，持 3 天
+# 依据：397 天回测，51 次信号，胜率 71%，单次 +1.01%，t=3.00
 #       这是唯一能做到 ~1%/笔 的策略（秒级价差天花板只有 0.04%）
 #
 # 执行：
@@ -1006,7 +1006,7 @@ def _sig_worker():
 #   下一个交易日首次采样时，用当时 ETF 价作为入场价（近似开盘买）
 #   持满 3 个交易日 -> 用当时价平仓，拆 alpha/beta
 # ================================================================
-DAILY_K = -1.5
+DAILY_K = -1.2
 DAILY_HOLD = 3
 DAILY_SD_WIN = 60
 DAILY_AT = "14:50"
@@ -1050,7 +1050,7 @@ def _daily_load():
 def _daily_series():
     """ETF 日线收盘 + COMEX 日线收盘"""
     u1 = ("http://money.finance.sina.com.cn/quotes_service/api/json_v2.php/"
-          "CN_MarketData.getKLineData?symbol=sh518880&scale=240&ma=no&datalen=200")
+          "CN_MarketData.getKLineData?symbol=sh518880&scale=240&ma=no&datalen=400")
     t1 = urllib.request.urlopen(
         urllib.request.Request(u1, headers=HEADERS), timeout=20
     ).read().decode("utf-8", errors="replace")
