@@ -9,7 +9,6 @@ server.pid
 
 # 大体积原始采样数据（研究用，需要时手动备份）
 log/probe_*.csv
-log/sge_*.csv
 
 # 临时截图
 *.png

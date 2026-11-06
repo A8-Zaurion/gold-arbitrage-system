@@ -129,7 +129,7 @@ def log(msg):
 
 # ---------------------------------------------------------------- 分时数据
 # 期货走新浪 GlobalFuturesService(北京 07:00 起, 覆盖整个 CME 交易日)
-# 个股/ETF 走腾讯 usMinute
+# A股 ETF 走腾讯 minute/query
 _MINLINE_CACHE = {}
 _MINLINE_TTL = 20.0
 FUTURES = {"GC"}          # 本服务只用 COMEX 黄金期货做基准
@@ -852,7 +852,7 @@ def build_signal():
         "etf": round(etf, 3) if etf else None,
         "window": SIG_WINDOW,
         "maxhold": SIG_MAXHOLD,
-        "cost": COST_ROUND,
+        "cost": COST_TAKE,          # 当前实际成本口径
         "pos": pos,
         "hist": hist,
         "n": len(hist),
@@ -871,8 +871,6 @@ def build_signal():
         "orders": n_orders,
         "fills": n_fills,
         "fill_rate": round(n_fills / n_orders * 100, 0) if n_orders else None,
-        "cost_limit": COST_LIMIT,
-        "cost_round": COST_ROUND,
         "cost_take": COST_TAKE,
         "order_mode": ORDER_MODE,
         "wait": SIG_LIMIT_WAIT,
