@@ -778,7 +778,7 @@ SIG_TICK = 0.5         # 采样间隔（秒）
 SIG_KEEP = 1800        # tick 保留时长（秒）
 SIG_SD_WIN = 1200      # σ 估计窗口（秒）
 SIG_MIN_SD_N = 60      # 至少这么多价差点才敢交易
-SIG_WARMUP = 300       # 启动预热（秒）
+SIG_WARMUP = 120       # 启动预热（秒），σ 60个点即够，2分钟保守值
 COST_ROUND = 0.04      # 双边成本（佣金+滑点，%）
 
 _sig_lock = threading.Lock()
@@ -994,6 +994,250 @@ def _sig_worker():
             time.sleep(SIG_TICK - spent)
 
 
+# ================================================================
+# 日级趋势引擎（与秒级价差并行，独立记账）
+#
+# 逻辑：ETF 相对 COMEX 的【日级背离】z <= -1.5 -> 次日开盘买入，持 3 天
+# 依据：397 天回测，32 次信号，胜率 62.5%，单次 +1.03%，t=2.79
+#       这是唯一能做到 ~1%/笔 的策略（秒级价差天花板只有 0.04%）
+#
+# 执行：
+#   14:50 计算当日 z 值；<= -1.5 记一条 pending 信号
+#   下一个交易日首次采样时，用当时 ETF 价作为入场价（近似开盘买）
+#   持满 3 个交易日 -> 用当时价平仓，拆 alpha/beta
+# ================================================================
+DAILY_K = -1.5
+DAILY_HOLD = 3
+DAILY_SD_WIN = 60
+DAILY_AT = "14:50"
+DAILY_FILE = os.path.join(ROOT, "daily_state.json")
+
+_daily_lock = threading.Lock()
+_daily = {
+    "z": None, "mu": 0.0, "sd": 0.0, "ratio": None,
+    "pending": [],      # 待执行信号
+    "pos": None,        # 持仓
+    "hist": [],         # 已平仓
+    "last_calc": "",
+    "err": None,
+    "cum": 1.0,
+    "base": 10000.0,
+    "wins": 0,
+    "total": 0,
+}
+
+
+def _daily_save():
+    try:
+        with open(DAILY_FILE, "w", encoding="utf-8") as f:
+            json.dump(_daily, f, ensure_ascii=False, indent=1)
+    except Exception:
+        pass
+
+
+def _daily_load():
+    try:
+        if os.path.exists(DAILY_FILE):
+            with open(DAILY_FILE, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            for k in _daily:
+                if k in d:
+                    _daily[k] = d[k]
+    except Exception:
+        pass
+
+
+def _daily_series():
+    """ETF 日线收盘 + COMEX 日线收盘"""
+    u1 = ("http://money.finance.sina.com.cn/quotes_service/api/json_v2.php/"
+          "CN_MarketData.getKLineData?symbol=sh518880&scale=240&ma=no&datalen=200")
+    t1 = urllib.request.urlopen(
+        urllib.request.Request(u1, headers=HEADERS), timeout=20
+    ).read().decode("utf-8", errors="replace")
+    E = {}
+    for r in json.loads(t1):
+        try:
+            E[r["day"][:10]] = float(r["close"])
+        except (KeyError, ValueError):
+            pass
+
+    u2 = ("https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_N=/"
+          "GlobalFuturesService.getGlobalFuturesDailyKLine?symbol=GC")
+    t2 = urllib.request.urlopen(
+        urllib.request.Request(u2, headers=HEADERS), timeout=20
+    ).read().decode("utf-8", errors="replace")
+    i = t2.find("(")
+    j = t2.rfind(")")
+    G = {}
+    for r in json.loads(t2[i + 1:j]):
+        try:
+            if r.get("close"):
+                G[str(r["date"])[:10]] = float(r["close"])
+        except (KeyError, TypeError, ValueError):
+            pass
+    return E, G
+
+
+def daily_calc():
+    """算当日日级背离 z 值（ratio 用前一日 COMEX 收盘，避免前视）"""
+    E, G = _daily_series()
+    common = sorted(set(E) & set(G))
+    if len(common) < DAILY_SD_WIN + 5:
+        raise ValueError("日线样本不足")
+
+    dates, ratios = [], []
+    for k in range(1, len(common)):
+        dates.append(common[k])
+        ratios.append(E[common[k]] / G[common[k - 1]])
+
+    # 若最后一天不是今天，用实时 ETF 价补今天
+    today = datetime.datetime.now(CN).strftime("%Y-%m-%d")
+    if dates and dates[-1] != today:
+        cur = _fetch_cn("sh518880")
+        if cur and cur["p"] > 0:
+            dates.append(today)
+            ratios.append(cur["p"] / G[dates[-2]])
+
+    win = ratios[-DAILY_SD_WIN:]
+    mu = sum(win) / len(win)
+    sd = (sum((x - mu) ** 2 for x in win) / len(win)) ** 0.5
+    z = (ratios[-1] - mu) / sd if sd > 1e-12 else 0.0
+    return {"z": z, "mu": mu, "sd": sd, "ratio": ratios[-1],
+            "dates": dates, "last_idx": len(dates) - 1}
+
+
+def _daily_worker():
+    """每分钟检查：14:50 算信号 / 处理 pending / 到期平仓"""
+    _daily_load()
+
+    # 启动先算一次，让看板立即有数（不写 last_calc，14:50 仍会正式计算）
+    try:
+        r0 = daily_calc()
+        with _daily_lock:
+            _daily["z"] = round(r0["z"], 3)
+            _daily["mu"] = r0["mu"]
+            _daily["sd"] = r0["sd"]
+            _daily["ratio"] = r0["ratio"]
+    except Exception as ex:
+        with _daily_lock:
+            _daily["err"] = "预热失败 %s" % str(ex)[:60]
+
+    while _running:
+        try:
+            now = datetime.datetime.now(CN)
+            key = now.strftime("%Y-%m-%d")
+            hm = now.strftime("%H:%M")
+            trading_now = _cn_trading(now)
+
+            with _daily_lock:
+                need_calc = (_daily["last_calc"] != key) and (hm >= DAILY_AT) and trading_now
+                has_pending = bool(_daily["pending"])
+                has_pos = _daily["pos"] is not None
+
+            # 1) 处理 pending：用当前价入场（近似次日开盘买）
+            if has_pending and trading_now:
+                cur = _fetch_cn("sh518880")
+                if cur and cur["p"] > 0:
+                    with _daily_lock:
+                        sig = _daily["pending"].pop(0)
+                        _daily["pos"] = {
+                            "signalDate": sig["date"],
+                            "entryDate": key,
+                            "entry": cur["p"],
+                            "z": sig["z"],
+                            "holdDays": 0,
+                        }
+                        _daily_save()
+
+            # 2) 14:50 计算信号 / 检查到期
+            if need_calc:
+                r = daily_calc()
+                with _daily_lock:
+                    _daily["z"] = round(r["z"], 3)
+                    _daily["mu"] = r["mu"]
+                    _daily["sd"] = r["sd"]
+                    _daily["ratio"] = r["ratio"]
+                    _daily["last_calc"] = key
+                    _daily["err"] = None
+                    _daily_save()
+
+                # 到期平仓
+                with _daily_lock:
+                    pos = dict(_daily["pos"]) if _daily["pos"] else None
+                if pos and pos.get("entryDate") != key:
+                    # 用日线索引差算持有交易日
+                    idx = {d: i for i, d in enumerate(r["dates"])}
+                    i0 = idx.get(pos["entryDate"])
+                    i1 = r["last_idx"]
+                    held = (i1 - i0) if (i0 is not None) else pos.get("holdDays", 0)
+                    if held >= DAILY_HOLD:
+                        cur = _fetch_cn("sh518880")
+                        if cur and cur["p"] > 0:
+                            gross = (cur["p"] / pos["entry"] - 1) * 100
+                            # 趋势钱：COMEX 同期涨跌
+                            E2, G2 = _daily_series()
+                            gk = sorted(G2)
+                            g0 = G2.get(pos["entryDate"]) or G2[gk[-1]]
+                            g1 = G2[gk[-1]]
+                            beta = (g1 / g0 - 1) * 100 if g0 else 0.0
+                            rec = {
+                                "sigDate": pos["signalDate"],
+                                "entryDate": pos["entryDate"],
+                                "exitDate": key,
+                                "entry": round(pos["entry"], 3),
+                                "exit": round(cur["p"], 3),
+                                "z": pos["z"],
+                                "held": held,
+                                "gross": round(gross, 3),
+                                "alpha": round(gross - beta, 3),
+                                "beta": round(beta, 3),
+                                "net": round(gross - COST_ROUND, 3),
+                            }
+                            with _daily_lock:
+                                _daily["hist"].insert(0, rec)
+                                _daily["hist"] = _daily["hist"][:40]
+                                _daily["pos"] = None
+                                _daily["cum"] *= (1 + rec["net"] / 100.0)
+                                _daily["total"] += 1
+                                if rec["net"] > 0:
+                                    _daily["wins"] += 1
+                                _daily_save()
+
+                # 触发新信号
+                with _daily_lock:
+                    if r["z"] <= DAILY_K and _daily["pos"] is None \
+                            and not _daily["pending"]:
+                        _daily["pending"].append({"date": key, "z": round(r["z"], 3)})
+                        _daily_save()
+        except Exception as ex:
+            with _daily_lock:
+                _daily["err"] = "%s: %s" % (type(ex).__name__, str(ex)[:80])
+
+        time.sleep(60)
+
+
+def build_daily():
+    """给前端：日级 z 值、信号、持仓、历史"""
+    with _daily_lock:
+        d = dict(_daily)
+        d["hist"] = list(_daily["hist"][:20])
+        d["pending"] = list(_daily["pending"])
+        d["pos"] = dict(_daily["pos"]) if _daily["pos"] else None
+    d["k"] = DAILY_K
+    d["hold_days"] = DAILY_HOLD
+    d["equity"] = round(d["base"] * d["cum"], 2)
+    d["cum"] = round(d["cum"], 6)
+    cur = None
+    try:
+        cur = _fetch_cn("sh518880")
+    except Exception:
+        pass
+    d["etf"] = round(cur["p"], 3) if cur else None
+    if d["pos"] and cur:
+        d["pos"]["now"] = round((cur["p"] / d["pos"]["entry"] - 1) * 100, 3)
+    return d
+
+
 def build_signal():
     """给前端：价差、z 值、阈值、持仓、历史（含 alpha/beta 拆解）"""
     now = time.time()
@@ -1146,6 +1390,13 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps(account_snapshot(), ensure_ascii=False))
             return
 
+        if path == "/api/daily":
+            try:
+                self._send(200, json.dumps(build_daily(), ensure_ascii=False))
+            except Exception:
+                self._send(500, json.dumps({"err": traceback.format_exc()}, ensure_ascii=False))
+            return
+
         if path == "/api/signal":
             try:
                 self._send(200, json.dumps(build_signal(), ensure_ascii=False))
@@ -1224,6 +1475,10 @@ def main():
         log("已恢复当天成交记录 %d 笔" % _n_restored)
     ts_ = threading.Thread(target=_sig_worker, daemon=True, name="signal")
     ts_.start()
+
+    td_ = threading.Thread(target=_daily_worker, daemon=True, name="daily")
+    td_.start()
+    log("日级引擎: 背离 z<=%.1f -> 次日买, 持%d个交易日" % (DAILY_K, DAILY_HOLD))
     log("信号引擎: 价差%d秒窗口, 入场%.1fσ, 出场%.1fσ, 最长%d秒" %
         (SIG_WINDOW, SIG_K_ENTRY, SIG_K_EXIT, SIG_MAXHOLD))
 
