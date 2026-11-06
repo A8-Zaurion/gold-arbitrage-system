@@ -1,5 +1,5 @@
 ' ============================================================
-'  US Pre/Post Market Dashboard - Stop
+'  Gold ETF Arbitrage Dashboard - Stop
 '  Reads server.pid and stops ONLY that one process.
 '  It first verifies the PID really belongs to python.exe,
 '  so it will not touch your other Python programs.

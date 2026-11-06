@@ -37,91 +37,12 @@ HEADERS = {
 }
 
 
-def session_of(dt_ny):
-    """判断当前美东时段"""
-    if dt_ny.weekday() >= 5:
-        return "休市(周末)", False
-    m = dt_ny.hour * 60 + dt_ny.minute
-    if 240 <= m < 570:        # 04:00-09:30
-        return "盘前", True
-    if 570 <= m < 960:        # 09:30-16:00
-        return "盘中", True
-    if 960 <= m < 1200:       # 16:00-20:00
-        return "盘后", True
-    if m >= 1200 or m < 240:  # 20:00-04:00
-        return "隔夜(无数据)", False
-    return "休市", False
 
 
-def parse_et(s, year):
-    """解析 'Nov 04 06:20AM EST' -> 带纽约时区的 datetime"""
-    if not s or not s.strip():
-        return None
-    core = s.strip().rsplit(" ", 1)[0]
-    try:
-        dt = datetime.datetime.strptime(f"{year} {core}", "%Y %b %d %I:%M%p")
-        return dt.replace(tzinfo=NY)
-    except Exception:
-        return None
 
 
-def load_watchlist(path):
-    """解析股票池, 支持 [分组]; 分组名以「期货」「指数」开头决定接口类型"""
-    if not os.path.exists(path):
-        return []
-    out, group, seen = [], "其他", set()
-    with open(path, "r", encoding="utf-8") as f:
-        for raw in f:
-            line = raw.split("#", 1)[0].strip()
-            if not line:
-                continue
-            if line.startswith("[") and line.endswith("]"):
-                group = line[1:-1].strip()
-                continue
-            code = line.upper()
-            if code in seen:
-                continue
-            seen.add(code)
-            if group.startswith("期货"):
-                kind = "future"
-            elif group.startswith("指数"):
-                kind = "index"
-            else:
-                kind = "stock"
-            out.append({"group": group, "code": code, "kind": kind})
-    return out
 
 
-def _parse_gb(text):
-    """解析 gb_ 前缀(个股/ETF/指数)"""
-    out = {}
-    for line in text.strip().split("\n"):
-        if '="' not in line:
-            continue
-        code = line.split('="')[0].split("_")[-1].lstrip("$").upper()
-        body = line.split('="')[1].rstrip('";')
-        f = body.split(",")
-        if len(f) < 27:
-            continue
-        try:
-            out[code] = {
-                "name": f[0],
-                "last": float(f[1] or 0),
-                "chg_pct": float(f[2] or 0),
-                "open": float(f[5] or 0),
-                "high": float(f[6] or 0),
-                "low": float(f[7] or 0),
-                "volume": float(f[10] or 0),
-                "prev_close": float(f[26] or 0),
-                "ext_price": float(f[21] or 0),
-                "ext_chg_pct": float(f[22] or 0),
-                "ext_chg": float(f[23] or 0),
-                "ext_time": f[24],
-                "close_time": f[25],
-            }
-        except (ValueError, IndexError):
-            continue
-    return out
 
 
 def _parse_hf(text):
@@ -156,39 +77,6 @@ def _parse_hf(text):
     return out
 
 
-def fetch_multi(items, batch=60):
-    """批量抓取, 自动区分个股/指数/期货, 返回 {code: dict}"""
-    gb_codes = [it["code"] for it in items if it["kind"] != "future"]
-    hf_codes = [it["code"] for it in items if it["kind"] == "future"]
-
-    out = {}
-    for i in range(0, len(gb_codes), batch):
-        chunk = gb_codes[i:i + batch]
-        params = ["gb_" + c.lower() for c in chunk]
-        try:
-            req = urllib.request.Request(API + ",".join(params), headers=HEADERS)
-            txt = urllib.request.urlopen(req, timeout=15).read().decode("gbk", errors="replace")
-            out.update(_parse_gb(txt))
-        except Exception:
-            pass
-
-    for i in range(0, len(hf_codes), 30):
-        chunk = hf_codes[i:i + 30]
-        try:
-            req = urllib.request.Request(
-                API + ",".join("hf_" + c for c in chunk), headers=HEADERS)
-            txt = urllib.request.urlopen(req, timeout=15).read().decode("gbk", errors="replace")
-            out.update(_parse_hf(txt))
-        except Exception:
-            pass
-
-    meta = {it["code"].lstrip("$"): it for it in items}
-    for code, d in out.items():
-        m = meta.get(code)
-        if m:
-            d["group"] = m["group"]
-            d["kind"] = m["kind"]
-    return out
 
 
 PORT = 8899
@@ -196,14 +84,12 @@ _hits = {"gold": 0, "chart": 0, "account": 0, "quotes": 0}
 POLL_INTERVAL = 0.8          # 后端抓取间隔(秒)
 WATCHLIST_RELOAD = 10.0      # 股票池文件重载检查间隔(秒)
 
-# 打包成 exe 后: index.html 内嵌在 _MEIPASS, watchlist/log 放在 exe 旁边方便用户改
+# 本服务只管黄金（ETF 518880 / COMEX 金价）。美股看板在 桌面/美股盘前盘后。
 if getattr(sys, "frozen", False):
     RES_DIR = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
     ROOT = os.path.dirname(sys.executable)
 else:
     RES_DIR = ROOT = os.path.dirname(os.path.abspath(__file__))
-
-INDEX_HTML = os.path.join(RES_DIR, "index.html")
 LOG_FILE = os.path.join(ROOT, "server.log")
 
 _state = {
@@ -227,159 +113,8 @@ def log(msg):
         pass
 
 
-def poller():
-    """后台抓取线程"""
-    wl_path = os.path.join(ROOT, "watchlist.txt")
-    items = load_watchlist(wl_path)
-    last_reload = time.time()
-
-    while _running:
-        # 周期性检查股票池是否被修改
-        if time.time() - last_reload > WATCHLIST_RELOAD:
-            last_reload = time.time()
-            try:
-                if os.path.getmtime(wl_path) >= last_reload - WATCHLIST_RELOAD:
-                    new = load_watchlist(wl_path)
-                    if new and new != items:
-                        items = new
-                        log(f"股票池已更新: {len(items)} 项")
-            except Exception:
-                pass
-
-        if not items:
-            time.sleep(2)
-            continue
-
-        try:
-            data = fetch_multi(items)
-            with _lock:
-                _state["data"] = data
-                _state["ts"] = time.time()
-                _state["err"] = None
-                _state["items"] = items
-                _state["polls"] += 1
-        except Exception as e:
-            with _lock:
-                _state["err"] = f"{type(e).__name__}: {e}"
-                _state["fails"] += 1
-            log(f"抓取失败: {_state['err']}")
-
-        time.sleep(POLL_INTERVAL)
 
 
-def build_payload():
-    """组装给前端的 JSON"""
-    now_ny = datetime.datetime.now(NY)
-    now_cn = datetime.datetime.now(CN)
-    session, alive = session_of(now_ny)
-
-    with _lock:
-        data = dict(_state["data"])
-        items = list(_state["items"])
-        ts = _state["ts"]
-        err = _state["err"]
-
-    rows = []
-    for it in items:
-        code = it["code"].lstrip("$")
-        d = data.get(code)
-        if not d:
-            continue
-
-        kind = it["kind"]
-
-        if kind == "future":
-            # 外盘期货: 字段本身就是实时连续报价, 无盘前/盘后之分
-            # 注意 time_cn 是北京时间, 与美东时间不同, 前端需区分标注
-            price, pct, base = d["last"], d["chg_pct"], d["prev_close"]
-            stamp, lag, stale, ext = "北京 " + (d.get("time_cn") or ""), "实时", False, False
-
-        elif kind == "index":
-            # 指数不参与盘前交易。换日后新浪会把 f[2] 涨跌幅和 f[26] 基准
-            # 都重置成当前价, 此时没有参考意义, 传 None 让前端显示 "—"
-            price = d["last"]
-            try:
-                ok_ref = abs(float(d.get("prev_close") or 0) - price) > 0.001
-            except (TypeError, ValueError):
-                ok_ref = False
-            if d.get("chg_pct") and ok_ref:
-                pct, base = d["chg_pct"], d["prev_close"]
-            else:
-                pct, base = None, None
-            # 盘前说"无盘前"，盘后/夜盘说"已收盘"，别一律写"无盘前"
-            stamp = "无盘前" if session == "盘前" else "已收盘"
-            lag, stale, ext = "—", False, False
-
-        else:
-            use_ext = d["ext_price"] > 0 and d["ext_time"] != d["close_time"]
-            if use_ext:
-                price, pct, base = d["ext_price"], d["ext_chg_pct"], d["last"]
-            else:
-                price, pct, base = d["last"], d["chg_pct"], d["prev_close"]
-
-            et_dt = parse_et(d["ext_time"], now_ny.year)
-            if session == "盘中":
-                # 盘中是连续撮合, 直接算新鲜, 不用看盘前/盘后的成交时间戳
-                lag, stale = "✓", False
-            elif et_dt is None:
-                lag, stale = "—", False
-            else:
-                lag_min = int((now_ny - et_dt).total_seconds() // 60)
-                if lag_min <= 0:
-                    lag, stale = "✓", False
-                else:
-                    lag, stale = f"{lag_min}m", lag_min > 2
-
-            stamp, ext = d["ext_time"], use_ext
-
-        rows.append({
-            "s": code,
-            "n": d["name"],
-            "p": round(price, 4),
-            "pc": round(pct, 3) if pct is not None else None,
-            "b": round(base, 4) if base is not None else 0.0,
-            "t": stamp,
-            "lag": lag,
-            "stale": stale,
-            "ext": ext,
-            "g": it["group"],
-            "k": kind,
-        })
-
-    # 顶部「纳指」卡片: 优先用 NQ 期货(全天候交易, 夜盘也在动),
-    # 拿不到期货才退回 IXIC 指数(夜盘/盘前是静止的昨收值)
-    nasdaq = None
-    fut = data.get("NQ")
-    idx = data.get("IXIC")
-    if fut and fut.get("last"):
-        nasdaq = {
-            "p": round(fut["last"], 2),
-            "pc": round(fut["chg_pct"], 2),
-            "src": "纳指期货",
-            "live": True,
-            "t": fut.get("time_cn", ""),
-        }
-    elif idx and idx.get("last"):
-        nasdaq = {
-            "p": round(idx["last"], 2),
-            "pc": round(idx["chg_pct"], 2),
-            "src": "纳指指数",
-            "live": False,
-            "t": "",
-        }
-
-    return {
-        "ny": now_ny.strftime("%H:%M:%S"),
-        "ny_zone": now_ny.strftime("%Z"),
-        "bj": now_cn.strftime("%H:%M:%S"),
-        "session": session,
-        "alive": alive,
-        "age": round(time.time() - ts, 1) if ts else -1,
-        "err": err,
-        "rows": rows,
-        "stale_count": sum(1 for r in rows if r["stale"]),
-        "nasdaq": nasdaq,
-    }
 
 
 # ---------------------------------------------------------------- 分时数据
@@ -1518,27 +1253,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
 
-        if path == "/api/quotes":
-            try:
-                payload = json.dumps(build_payload(), ensure_ascii=False)
-                self._send(200, payload)
-            except Exception:
-                self._send(500, json.dumps({"err": traceback.format_exc()}, ensure_ascii=False))
-            return
-
-        if path == "/api/ping":
-            self._send(200, json.dumps({"ok": True, "hits": dict(_hits)}).encode())
-            return
-
-        if path == "/api/minline":
-            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            sym = (qs.get("s", ["NQ"])[0] or "NQ").upper()
-            try:
-                self._send(200, json.dumps(fetch_minline(sym), ensure_ascii=False))
-            except Exception as e:
-                self._send(200, json.dumps(
-                    {"err": f"{type(e).__name__}: {str(e)[:150]}"}, ensure_ascii=False))
-            return
+        # 美股接口（/api/quotes、/api/minline、/api/ping）已移出本服务，
+        # 归到「桌面/美股盘前盘后」。这里只提供黄金相关接口。
 
         if path == "/api/chart":
             _hits["chart"] = _hits.get("chart", 0) + 1
@@ -1575,9 +1291,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(500, json.dumps({"err": traceback.format_exc()}, ensure_ascii=False))
             return
 
-        if path == "/trade":
+        if path in ("/", "/index.html", "/trade"):
+            # 黄金服务首页直接是交易看板（美股看板已移走）
             try:
-                with open(os.path.join(os.path.dirname(INDEX_HTML), "trade.html"), "rb") as f:
+                with open(os.path.join(ROOT, "trade.html"), "rb") as f:
                     self._send(200, f.read(), "text/html; charset=utf-8")
             except FileNotFoundError:
                 self._send(404, "trade.html 不存在", "text/plain; charset=utf-8")
@@ -1585,18 +1302,10 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/gold":
             try:
-                with open(os.path.join(os.path.dirname(INDEX_HTML), "gold.html"), "rb") as f:
+                with open(os.path.join(ROOT, "gold.html"), "rb") as f:
                     self._send(200, f.read(), "text/html; charset=utf-8")
             except FileNotFoundError:
                 self._send(404, "gold.html 不存在", "text/plain; charset=utf-8")
-            return
-
-        if path in ("/", "/index.html"):
-            try:
-                with open(INDEX_HTML, "rb") as f:
-                    self._send(200, f.read(), "text/html; charset=utf-8")
-            except FileNotFoundError:
-                self._send(404, "index.html 不存在", "text/plain; charset=utf-8")
             return
 
         self._send(404, '{"err":"not found"}')
@@ -1629,8 +1338,9 @@ def main():
         print(f"看板已在运行, 直接打开: http://127.0.0.1:{PORT}/")
         return 1
 
-    t = threading.Thread(target=poller, daemon=True)
-    t.start()
+    # 美股轮询线程已停用（美股看板移到 桌面/美股盘前盘后，见那边自己的服务）
+    # t = threading.Thread(target=poller, daemon=True)
+    # t.start()
 
     # 信号引擎：固化逻辑，无人值守（先恢复当天记录）
     _n_restored = _sig_restore()

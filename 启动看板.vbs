@@ -1,5 +1,5 @@
 ' ============================================================
-'  US Pre/Post Market Dashboard - Launcher
+'  Gold ETF Arbitrage Dashboard - Launcher
 '  Double-click this file to start.
 '  It runs server.py with no console window, waits until the
 '  service answers, then opens the dashboard in your browser.
