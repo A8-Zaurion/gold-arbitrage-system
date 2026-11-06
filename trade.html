@@ -78,8 +78,8 @@
   .sig-pos.on{background:#132a1f;border-color:#1e5c3a}
   .sig-hist .h span:nth-child(1){width:56px}
   .sig-hist{margin-top:6px;font-size:11px;font-family:Consolas,monospace;color:var(--dim);
-            max-height:76px;overflow-y:auto}
-  .sig-hist .h{display:flex;gap:10px;padding:1px 0}
+            height:94px;overflow:hidden}   /* 固定 5 行高度（5×17 + 余量）：只放 5 条，永不滚动 */
+  .sig-hist .h{display:flex;gap:10px;padding:1px 0;height:17px;line-height:15px}
   .sig-dot{width:7px;height:7px;border-radius:50%;display:inline-block}
   .auto-bar{
     margin:8px 22px 0; padding:9px 14px; flex-shrink:0;
@@ -741,6 +741,7 @@
   const elSigFill=$('sigFill'), elSigMark=$('sigMark');
   const elSigPos=$('sigPos'), elSigHist=$('sigHist'), elSigAcc=$('sigAcc');
   let sigTimer=null;
+  let lastStatKey=null;      // 上一帧的 笔数/胜率/净值，用于变化时闪一下
 
   function renderSignal(d){
     const z = (d.z===null||d.z===undefined) ? null : d.z;
@@ -842,12 +843,16 @@
         + eq.toFixed(2) + '</b>'
         + '  (' + (pnl >= 0 ? '+' : '') + pnl.toFixed(2) + ')'
         + '   共 ' + d.total + ' 笔  胜率 ' + wr + '%';
+      // 笔数/胜率一变就闪一下，确认这块是活的
+      const key = d.total + '/' + d.wins + '/' + eq.toFixed(2);
+      if (lastStatKey !== null && lastStatKey !== key) flashEl(elSigAcc);
+      lastStatKey = key;
     }
 
     // 历史：z0→z1 / alpha / beta / net
     if (d.hist && d.hist.length){
       let h='';
-      for (const r of d.hist.slice(0,8)){
+      for (const r of d.hist.slice(0,5)){   /* 只留前 5 条，最新的在最上面 */
         const c = r.net>=0 ? 'var(--up)' : 'var(--dn)';
         const ac = r.alpha>=0 ? 'var(--up)' : 'var(--dn)';
         const bc = r.beta>=0 ? 'var(--up)' : 'var(--dn)';
@@ -959,6 +964,18 @@
     clearTimeout(chartTimer);
     chartTimer = setTimeout(runChart, CHART_MS);
   }
+
+  // 浏览器会节流后台标签页的定时器，切回来时数字可能还停在旧值。
+  // 页面重新可见就立刻补拉一次，不用手动刷新。
+  document.addEventListener('visibilitychange', function(){
+    if (document.hidden) return;
+    lastStatKey = null;          // 允许第一帧就按新值重绘
+    pullAccount();
+    tickSignal();
+    tickDaily();
+    tick();
+    tickChart();
+  });
 
   pullAccount();
   runTick();
