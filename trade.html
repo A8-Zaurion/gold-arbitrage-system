@@ -101,6 +101,7 @@
   }
   /* 日级趋势卡片 */
   .daily{
+    display:none;   /* 日级引擎停用，卡片一起藏掉 */
     margin:10px 22px 0; flex-shrink:0;
     background:var(--panel); border:1px solid #2a3550;
     border-radius:10px; padding:10px 14px;
@@ -803,9 +804,10 @@
       const isBuy = d.order.side === 'buy';
       elSigPos.innerHTML =
         '<span style="color:#ffd666">挂单' + (isBuy?'买':'卖') + ' ' + d.order.px.toFixed(3) + '</span>' +
-        '<span>现价 ' + (d.etf? d.etf.toFixed(3):'--') + '</span>' +
-        '<span>' + (isBuy?'等跌到挂单价':'等涨到挂单价') + '</span>' +
-        '<span style="color:#7d8590">最长 ' + (d.wait||6) + 's 撤单</span>';
+        '<span>买一 ' + (d.bid? d.bid.toFixed(3):'--') + '</span>' +
+        '<span>卖一 ' + (d.ask? d.ask.toFixed(3):'--') + '</span>' +
+        '<span>价差 ' + (d.ba!==null&&d.ba!==undefined? d.ba.toFixed(3)+'%':'--') + '</span>' +
+        '<span style="color:#7d8590">等对手来接 · 最长 ' + (d.wait||6) + 's 撤</span>';
     } else {
       elSigPos.style.display='none';
     }
@@ -959,7 +961,8 @@
     clearTimeout(dTimer);
     dTimer = setTimeout(tickDaily, 5000);
   }
-  tickDaily();
+  // 日级引擎已停用（左总：直接持黄金=赌方向，不是套利），不再拉数据
+  // tickDaily();
 
   // ---------------- 调度：固定每秒刷新 ----------------
   const TICK_MS = 1000;      // 价格：每秒
@@ -987,7 +990,6 @@
     lastStatKey = null;          // 允许第一帧就按新值重绘
     pullAccount();
     tickSignal();
-    tickDaily();
     tick();
     tickChart();
   });

@@ -564,6 +564,11 @@ def _fetch_cn(code):
                 "prev": float(f[4]),
                 "pc": float(f[32]) if f[32] else 0.0,
                 "t": t,
+                # 盘口五档（买1价/量 在 9/10，卖1价/量 在 19/20）
+                "bid": float(f[9]) if f[9] else 0.0,
+                "bid_vol": float(f[10]) if f[10] else 0.0,
+                "ask": float(f[19]) if f[19] else 0.0,
+                "ask_vol": float(f[20]) if f[20] else 0.0,
             }
         except (ValueError, IndexError):
             return None
@@ -807,6 +812,11 @@ _sig = {
     "order": None,       # 挂单中：{side,px,t0,z0,...}，价格触及才成交
     "orders": 0,         # 累计挂单数（测成交率用）
     "fills": 0,          # 累计成交数
+    "bid": 0.0,          # 买一价
+    "ask": 0.0,          # 卖一价
+    "ba": None,          # 当前买卖价差 %（做市要吃掉的就是这个）
+    "ba_sum": 0.0,       # 价差累计（算全天均值）
+    "ba_n": 0,
     "spread": None,
     "mu": 0.0,
     "sd": 0.0,
@@ -817,7 +827,7 @@ _sig = {
 
 
 def _sig_fetch():
-    """一次采样：COMEX + ETF，返回 (comex, etf) 或抛异常"""
+    """一次采样：COMEX + ETF（含盘口），返回 (comex, etf, bid, ask) 或抛异常"""
     last = None
     for _ in range(3):
         try:
@@ -828,7 +838,7 @@ def _sig_fetch():
                 cmx = d["last"]
                 e = _fetch_cn("sh518880")
                 if e and e["p"] > 0:
-                    return cmx, e["p"]
+                    return cmx, e["p"], e.get("bid") or 0.0, e.get("ask") or 0.0
             last = "COMEX 或 ETF 返回空"
         except Exception as ex:
             last = "%s: %s" % (type(ex).__name__, str(ex)[:60])
@@ -932,11 +942,19 @@ def _sig_worker():
     while _running:
         t0 = time.time()
         try:
-            cmx, etf = _sig_fetch()
+            cmx, etf, bid, ask = _sig_fetch()
             now = time.time()
             today = datetime.datetime.now(CN).strftime("%Y-%m-%d")
 
             with _sig_lock:
+                # 盘口：真实买卖价差是做市的毛利来源，必须记下来
+                _sig["bid"], _sig["ask"] = bid, ask
+                if bid > 0 and ask > 0 and ask > bid:
+                    ba = (ask - bid) / etf * 100
+                    _sig["ba"] = ba
+                    _sig["ba_sum"] += ba
+                    _sig["ba_n"] += 1
+
                 if _sig["day"] != today:
                     # 换日：整盘归零，当天重新从 1 万本金算起（左总 2026-11-06 要求）
                     if _sig["day"]:
@@ -952,6 +970,8 @@ def _sig_worker():
                     _sig["total"] = 0
                     _sig["orders"] = 0
                     _sig["fills"] = 0
+                    _sig["ba_sum"] = 0.0
+                    _sig["ba_n"] = 0
                 if not _sig["t_start"]:
                     _sig["t_start"] = now
 
@@ -1008,17 +1028,15 @@ def _sig_worker():
                         if hit:
                             _sig["order"] = None
                             _sig["fills"] += 1
+                            # 被动挂单成交价就是挂单价（你排在队里，不享受穿价改善）
+                            fill_px = od["px"]
                             if od["side"] == "buy":
-                                # 限价买单挂 8.248，价格杀到 8.246 就成交在 8.246（价格优先，改善归你）
-                                fill_px = min(od["px"], etf)
                                 _sig["pos"] = {
                                     "t0": now, "entry": fill_px, "cmx": cmx, "z0": od["z0"],
                                     "start": datetime.datetime.fromtimestamp(od["t0"], CN).strftime("%H:%M:%S"),
                                     "wait": round(now - od["t0"], 1),
                                 }
                             else:
-                                # 限价卖单同理：价格冲上去就成交在更高的价
-                                fill_px = max(od["px"], etf)
                                 _sig_close(od["pos"], fill_px, cmx, _sig["z"], now,
                                            "限价成交", COST_LIMIT)
                         elif now - od["t0"] >= SIG_LIMIT_WAIT:
@@ -1029,19 +1047,23 @@ def _sig_worker():
                                            "限价未成交-市价强平", COST_ROUND)
                             # 买单等不到 -> 撤单放弃这次信号，不计成交
 
-                    # ---- 持仓：该平了就挂限价卖单 ----
+                    # ---- 持仓：该平了就挂卖一价，等对手来接 ----
                     if _sig["pos"] and not _sig["order"]:
                         p = _sig["pos"]
                         z = _sig["z"]
                         held = now - p["t0"]
                         if (z is not None and z >= -SIG_K_EXIT) or held >= SIG_MAXHOLD:
-                            _sig["order"] = {"side": "sell", "px": etf, "t0": now, "pos": p}
+                            px = ask if ask > 0 else etf      # 挂卖一，被动等买盘
+                            _sig["order"] = {"side": "sell", "px": px, "t0": now, "pos": p,
+                                             "last": etf}
                             _sig["orders"] += 1
 
-                    # ---- 空仓：信号触发就挂限价买单 ----
+                    # ---- 空仓：信号触发就挂买一价，等对手砸给你 ----
                     if (not _sig["pos"]) and (not _sig["order"]) and _sig["ready"] \
                             and _sig["z"] is not None and _sig["z"] <= -SIG_K_ENTRY:
-                        _sig["order"] = {"side": "buy", "px": etf, "t0": now, "z0": _sig["z"]}
+                        px = bid if bid > 0 else etf          # 挂买一，被动等卖盘
+                        _sig["order"] = {"side": "buy", "px": px, "t0": now,
+                                         "z0": _sig["z"], "last": etf}
                         _sig["orders"] += 1
         except Exception as ex:
             with _sig_lock:
@@ -1067,6 +1089,7 @@ def _sig_worker():
 # ================================================================
 DAILY_K = -1.2
 DAILY_HOLD = 3
+ENABLE_DAILY = False   # 左总 2026-11-06 15:52：直接持黄金等于赌方向，不是套利，停用
 DAILY_SD_WIN = 60
 DAILY_AT = "14:50"
 DAILY_FILE = os.path.join(ROOT, "daily_state.json")
@@ -1313,6 +1336,8 @@ def build_signal():
         if order and order.get("pos"):
             order.pop("pos", None)      # 别把持仓对象塞给前端
         n_orders, n_fills = _sig["orders"], _sig["fills"]
+        bid, ask, ba = _sig["bid"], _sig["ask"], _sig["ba"]
+        ba_avg = round(_sig["ba_sum"] / _sig["ba_n"], 4) if _sig["ba_n"] else None
 
     comex = ticks[-1][1] if ticks else None
     etf = ticks[-1][2] if ticks else None
@@ -1364,6 +1389,10 @@ def build_signal():
         "cost_limit": COST_LIMIT,
         "cost_round": COST_ROUND,
         "wait": SIG_LIMIT_WAIT,
+        "bid": bid,
+        "ask": ask,
+        "ba": round(ba, 4) if ba is not None else None,
+        "ba_avg": ba_avg,
     }
 
 
@@ -1546,9 +1575,14 @@ def main():
     ts_ = threading.Thread(target=_sig_worker, daemon=True, name="signal")
     ts_.start()
 
-    td_ = threading.Thread(target=_daily_worker, daemon=True, name="daily")
-    td_.start()
-    log("日级引擎: 背离 z<=%.1f -> 次日买, 持%d个交易日" % (DAILY_K, DAILY_HOLD))
+    # 日级引擎已停用（左总 2026-11-06 15:52：直接持黄金=赌方向，不是套利）
+    # 保留代码备查，不启动线程
+    if ENABLE_DAILY:
+        td_ = threading.Thread(target=_daily_worker, daemon=True, name="daily")
+        td_.start()
+        log("日级引擎: 背离 z<=%.1f -> 次日买, 持%d个交易日" % (DAILY_K, DAILY_HOLD))
+    else:
+        log("日级引擎已停用（只做秒级价差套利）")
     log("信号引擎: 价差%d秒窗口, 入场%.1fσ, 出场%.1fσ, 最长%d秒" %
         (SIG_WINDOW, SIG_K_ENTRY, SIG_K_EXIT, SIG_MAXHOLD))
 
