@@ -779,7 +779,9 @@ SIG_KEEP = 1800        # tick 保留时长（秒）
 SIG_SD_WIN = 1200      # σ 估计窗口（秒）
 SIG_MIN_SD_N = 60      # 至少这么多价差点才敢交易
 SIG_WARMUP = 120       # 启动预热（秒），σ 60个点即够，2分钟保守值
-COST_ROUND = 0.04      # 双边成本（佣金+滑点，%）
+COST_ROUND = 0.016     # 秒级双边成本（万0.5佣金 0.01% + 1/4档滑点 0.006%）
+                       # 实测：零滑点 +0.0137%/笔，半档滑点 +0.0017%/笔，1档 -0.0103%/笔
+DAILY_COST = 0.010     # 日级双边成本（万0.5佣金，持3天用限价单，滑点可忽略）
 
 _sig_lock = threading.Lock()
 _sig = {
@@ -862,6 +864,10 @@ def _sig_restore():
         if not recs:
             return 0
         recs.reverse()                       # 最新在前
+        # 按当前费率重算净收益（费率可能已调整，历史记录存的是毛收益）
+        for r in recs:
+            if r.get("gross") is not None:
+                r["net"] = round(r["gross"] - COST_ROUND, 4)
         cum = 1.0
         for r in recs:
             cum *= (1 + r.get("net", 0) / 100.0)
@@ -1191,7 +1197,7 @@ def _daily_worker():
                                 "gross": round(gross, 3),
                                 "alpha": round(gross - beta, 3),
                                 "beta": round(beta, 3),
-                                "net": round(gross - COST_ROUND, 3),
+                                "net": round(gross - DAILY_COST, 3),
                             }
                             with _daily_lock:
                                 _daily["hist"].insert(0, rec)
