@@ -99,30 +99,6 @@
     70%{box-shadow:0 0 0 7px rgba(46,204,113,0)}
     100%{box-shadow:0 0 0 0 rgba(46,204,113,0)}
   }
-  /* 日级趋势卡片 */
-  .daily{
-    display:none;   /* 日级引擎停用，卡片一起藏掉 */
-    margin:10px 22px 0; flex-shrink:0;
-    background:var(--panel); border:1px solid #2a3550;
-    border-radius:10px; padding:10px 14px;
-  }
-  .daily-top{display:flex;align-items:baseline;gap:12px;font-variant-numeric:tabular-nums}
-  .daily-tag{
-    font-size:10px;padding:1px 7px;border-radius:8px;
-    background:#1a2440;color:#8ba4d9;border:1px solid #2a3a60;
-  }
-  .daily-lab{font-size:12px;color:var(--dim)}
-  .daily-val{font-size:24px;font-family:Consolas,monospace;font-weight:700;letter-spacing:-.5px}
-  .daily-need{font-size:11px;color:var(--dim);margin-left:auto;text-align:right;line-height:1.5}
-  .daily-bar{position:relative;height:7px;background:#141a24;border-radius:4px;margin:7px 0 5px;overflow:hidden}
-  .daily-fill{position:absolute;left:0;top:0;bottom:0;width:0;border-radius:4px;
-              background:linear-gradient(90deg,#2a3a60,#6b8fd6);transition:width .3s}
-  .daily-fill.hot{background:linear-gradient(90deg,#8b1f22,#ff4d4f)}
-  .daily-acc{font-size:11px;color:var(--dim);font-family:Consolas,monospace;
-             font-variant-numeric:tabular-nums}
-  .daily-list{margin-top:5px;font-size:11px;font-family:Consolas,monospace;color:var(--dim);
-              max-height:60px;overflow-y:auto}
-  .daily-list .h{display:flex;gap:9px;padding:1px 0}
   .grid2{display:flex;gap:16px;padding:10px 22px 4px;flex-shrink:0}
   .cell{flex:1;background:var(--panel);border:1px solid var(--line);
         border-radius:10px;padding:11px 16px}
@@ -264,16 +240,6 @@
   <div class="sig-hist" id="sigHist"></div>
 </div>
 
-<div class="daily">
-  <div class="daily-top">
-    <span class="daily-tag">日级趋势</span>
-    <span class="daily-lab">背离 z 值</span>
-    <span class="daily-val" id="dVal">--</span>
-    <span class="daily-need" id="dNeed">阈值 -1.5σ · 持 3 天</span>
-  </div>
-  <div class="daily-bar"><div class="daily-fill" id="dFill"></div></div>
-  <div class="daily-acc" id="dAcc">--</div>
-  <div class="daily-list" id="dList"></div>
 </div>
 
 <div class="grid2">
@@ -903,68 +869,6 @@
   }
   tickSignal();
 
-  // ================= 日级趋势（独立引擎，持 3 天，抓 1% 级别） =================
-  const elDVal=$('dVal'), elDNeed=$('dNeed'), elDFill=$('dFill');
-  const elDAcc=$('dAcc'), elDList=$('dList');
-  let dTimer=null;
-
-  function renderDaily(d){
-    const z = (d.z===null||d.z===undefined) ? null : d.z;
-    if (z===null){
-      elDVal.textContent='--';
-      elDVal.style.color='var(--dim)';
-    } else {
-      elDVal.textContent=(z>=0?'+':'')+z.toFixed(2)+'σ';
-      elDVal.style.color = z<=d.k ? 'var(--up)' : (z<=-1 ? '#8ba4d9' : 'var(--dim)');
-    }
-    elDNeed.innerHTML = '阈值 ' + d.k.toFixed(1) + 'σ · 持 ' + d.hold_days + ' 天<br>'
-                      + (d.last_calc ? '上次 ' + d.last_calc.slice(5) : '14:50 自动计算');
-
-    const pct = (z===null) ? 0 : Math.max(0, Math.min(100, (-z)/(-d.k)*100));
-    elDFill.style.width = pct + '%';
-    elDFill.className = 'daily-fill' + (pct>=100 ? ' hot' : '');
-
-    const pnl = d.equity - d.base;
-    const wr = d.total ? (d.wins/d.total*100).toFixed(0) : '0';
-    const c = pnl>=0 ? 'var(--up)' : 'var(--dn)';
-    elDAcc.innerHTML = '虚拟盘 ' + d.base.toFixed(0) + ' → <b style="color:'+c+'">'
-      + d.equity.toFixed(2) + '</b>   共 ' + d.total + ' 笔  胜率 ' + wr + '%';
-
-    let h='';
-    if (d.pos){
-      h += '<div class="h" style="color:#8ba4d9">持仓 ' + d.pos.entryDate
-         + ' 买入 ' + d.pos.entry.toFixed(3)
-         + (d.pos.now!==undefined ? '  现 ' + ((d.pos.now>=0?'+':'')+d.pos.now.toFixed(2)+'%') : '')
-         + '</div>';
-    }
-    if (d.pending && d.pending.length){
-      h += '<div class="h" style="color:#ffd666">待执行信号 ' + d.pending[0].date
-         + '  z=' + d.pending[0].z + '</div>';
-    }
-    for (const r of (d.hist||[]).slice(0,5)){
-      const cc = r.net>=0 ? 'var(--up)' : 'var(--dn)';
-      h += '<div class="h"><span>' + r.entryDate + '→' + r.exitDate + '</span>'
-         + '<span>' + r.held + '天</span>'
-         + '<span style="color:' + (r.alpha>=0?'var(--up)':'var(--dn)') + '">α'
-         + (r.alpha>=0?'+':'') + r.alpha.toFixed(2) + '%</span>'
-         + '<span style="color:' + (r.beta>=0?'var(--up)':'var(--dn)') + '">β'
-         + (r.beta>=0?'+':'') + r.beta.toFixed(2) + '%</span>'
-         + '<span style="color:' + cc + '">净' + (r.net>=0?'+':'') + r.net.toFixed(2) + '%</span></div>';
-    }
-    if (!h) h = '<div class="h" style="color:#3d4757">无信号 · 等价差张开到 ' + d.k.toFixed(1) + 'σ</div>';
-    elDList.innerHTML = h;
-  }
-
-  async function tickDaily(){
-    try{
-      const r = await fetch('/api/daily', {cache:'no-store'});
-      renderDaily(await r.json());
-    }catch(e){}
-    clearTimeout(dTimer);
-    dTimer = setTimeout(tickDaily, 5000);
-  }
-  // 日级引擎已停用（左总：直接持黄金=赌方向，不是套利），不再拉数据
-  // tickDaily();
 
   // ---------------- 调度：固定每秒刷新 ----------------
   const TICK_MS = 1000;      // 价格：每秒

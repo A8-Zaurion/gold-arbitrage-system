@@ -526,12 +526,11 @@ SIG_WARMUP = 120       # 启动预热（秒），σ 60个点即够，2分钟保�
 # 结论：挂在买一/卖一 等对手来 = 只在最不利时成交，卖单根本挂不上。
 # 所以改成"限价单挂对手价"：买单挂卖一价、卖单挂买一价，挂上即成交，
 # 既有价格上限（不会吃穿），又不至于挂空。
-ORDER_MODE = "take"    # take = 挂对手价立即成交；passive = 挂买一卖一等对手
+ORDER_MODE = "take"    # 只做吃对手价（被动挂单已回测证伪，代码已删）
 COST_TAKE = 0.022      # 吃对手价：佣金 0.010% + 买卖各半档 0.012%
-COST_LIMIT = 0.010     # 纯被动成交：只有佣金（实测不可行，保留备查）
-COST_ROUND = 0.034     # 市价追单：佣金 0.010% + 1档滑点 0.024%（最差，已弃用）
-SIG_LIMIT_WAIT = 6     # 限价单最多挂几秒，超过就撤（买单放弃 / 卖单市价强平）
-DAILY_COST = 0.010     # 日级双边成本：万0.5佣金（持3天，集合竞价挂限价单）
+COST_LIMIT = 0.010     # 只记佣金（旧数据兜底、_sig_close 默认值）
+COST_ROUND = 0.034     # 市价追单（已弃用，旧记录兜底用）
+SIG_LIMIT_WAIT = 6     # 挂单最长等待秒数（take 模式用不到，前端文案沿用）
 
 _sig_lock = threading.Lock()
 _sig = {
@@ -816,52 +815,6 @@ def _sig_worker():
                                     "start": datetime.datetime.fromtimestamp(now, CN).strftime("%H:%M:%S"),
                                     "wait": 0,
                                 }
-                    else:
-                        # ===== 被动挂单（实测成交率低、逆向选择，保留备查）=====
-                        # ---- 挂单中：只有价格触及限价才算成交 ----
-                        od = _sig["order"]
-                        if od:
-                            hit = (etf <= od["px"]) if od["side"] == "buy" else (etf >= od["px"])
-                            if hit:
-                                _sig["order"] = None
-                                _sig["fills"] += 1
-                                # 被动挂单成交价就是挂单价（你排在队里，不享受穿价改善）
-                                fill_px = od["px"]
-                                if od["side"] == "buy":
-                                    _sig["pos"] = {
-                                        "t0": now, "entry": fill_px, "cmx": cmx, "z0": od["z0"],
-                                        "start": datetime.datetime.fromtimestamp(od["t0"], CN).strftime("%H:%M:%S"),
-                                        "wait": round(now - od["t0"], 1),
-                                    }
-                                else:
-                                    _sig_close(od["pos"], fill_px, cmx, _sig["z"], now,
-                                               "限价成交", COST_LIMIT)
-                            elif now - od["t0"] >= SIG_LIMIT_WAIT:
-                                _sig["order"] = None
-                                if od["side"] == "sell":
-                                    # 卖不掉才付滑点强平，兜底不留隔夜敞口
-                                    _sig_close(od["pos"], etf, cmx, _sig["z"], now,
-                                               "限价未成交-市价强平", COST_ROUND)
-                                # 买单等不到 -> 撤单放弃这次信号，不计成交
-
-                        # ---- 持仓：该平了就挂卖一价，等对手来接 ----
-                        if _sig["pos"] and not _sig["order"]:
-                            p = _sig["pos"]
-                            z = _sig["z"]
-                            held = now - p["t0"]
-                            if (z is not None and z >= -SIG_K_EXIT) or held >= SIG_MAXHOLD:
-                                px = ask if ask > 0 else etf      # 挂卖一，被动等买盘
-                                _sig["order"] = {"side": "sell", "px": px, "t0": now, "pos": p,
-                                                 "last": etf}
-                                _sig["orders"] += 1
-
-                        # ---- 空仓：信号触发就挂买一价，等对手砸给你 ----
-                        if (not _sig["pos"]) and (not _sig["order"]) and _sig["ready"] \
-                                and _sig["z"] is not None and _sig["z"] <= -SIG_K_ENTRY:
-                            px = bid if bid > 0 else etf          # 挂买一，被动等卖盘
-                            _sig["order"] = {"side": "buy", "px": px, "t0": now,
-                                             "z0": _sig["z"], "last": etf}
-                            _sig["orders"] += 1
         except Exception as ex:
             with _sig_lock:
                 _sig["fail"] += 1
@@ -872,249 +825,6 @@ def _sig_worker():
             time.sleep(SIG_TICK - spent)
 
 
-# ================================================================
-# 日级趋势引擎（与秒级价差并行，独立记账）
-#
-# 逻辑：ETF 相对 COMEX 的【日级背离】z <= -1.2 -> 次日开盘买入，持 3 天
-# 依据：397 天回测，51 次信号，胜率 71%，单次 +1.01%，t=3.00
-#       这是唯一能做到 ~1%/笔 的策略（秒级价差天花板只有 0.04%）
-#
-# 执行：
-#   14:50 计算当日 z 值；<= -1.5 记一条 pending 信号
-#   下一个交易日首次采样时，用当时 ETF 价作为入场价（近似开盘买）
-#   持满 3 个交易日 -> 用当时价平仓，拆 alpha/beta
-# ================================================================
-DAILY_K = -1.2
-DAILY_HOLD = 3
-ENABLE_DAILY = False   # 左总 2026-11-06 15:52：直接持黄金等于赌方向，不是套利，停用
-DAILY_SD_WIN = 60
-DAILY_AT = "14:50"
-DAILY_FILE = os.path.join(ROOT, "daily_state.json")
-
-_daily_lock = threading.Lock()
-_daily = {
-    "z": None, "mu": 0.0, "sd": 0.0, "ratio": None,
-    "pending": [],      # 待执行信号
-    "pos": None,        # 持仓
-    "hist": [],         # 已平仓
-    "last_calc": "",
-    "err": None,
-    "cum": 1.0,
-    "base": 10000.0,
-    "wins": 0,
-    "total": 0,
-}
-
-
-def _daily_save():
-    try:
-        with open(DAILY_FILE, "w", encoding="utf-8") as f:
-            json.dump(_daily, f, ensure_ascii=False, indent=1)
-    except Exception:
-        pass
-
-
-def _daily_load():
-    try:
-        if os.path.exists(DAILY_FILE):
-            with open(DAILY_FILE, "r", encoding="utf-8") as f:
-                d = json.load(f)
-            for k in _daily:
-                if k in d:
-                    _daily[k] = d[k]
-    except Exception:
-        pass
-
-
-def _daily_series():
-    """ETF 日线收盘 + COMEX 日线收盘"""
-    u1 = ("http://money.finance.sina.com.cn/quotes_service/api/json_v2.php/"
-          "CN_MarketData.getKLineData?symbol=sh518880&scale=240&ma=no&datalen=400")
-    t1 = urllib.request.urlopen(
-        urllib.request.Request(u1, headers=HEADERS), timeout=20
-    ).read().decode("utf-8", errors="replace")
-    E = {}
-    for r in json.loads(t1):
-        try:
-            E[r["day"][:10]] = float(r["close"])
-        except (KeyError, ValueError):
-            pass
-
-    u2 = ("https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_N=/"
-          "GlobalFuturesService.getGlobalFuturesDailyKLine?symbol=GC")
-    t2 = urllib.request.urlopen(
-        urllib.request.Request(u2, headers=HEADERS), timeout=20
-    ).read().decode("utf-8", errors="replace")
-    i = t2.find("(")
-    j = t2.rfind(")")
-    G = {}
-    for r in json.loads(t2[i + 1:j]):
-        try:
-            if r.get("close"):
-                G[str(r["date"])[:10]] = float(r["close"])
-        except (KeyError, TypeError, ValueError):
-            pass
-    return E, G
-
-
-def daily_calc():
-    """算当日日级背离 z 值（ratio 用前一日 COMEX 收盘，避免前视）"""
-    E, G = _daily_series()
-    common = sorted(set(E) & set(G))
-    if len(common) < DAILY_SD_WIN + 5:
-        raise ValueError("日线样本不足")
-
-    dates, ratios = [], []
-    for k in range(1, len(common)):
-        dates.append(common[k])
-        ratios.append(E[common[k]] / G[common[k - 1]])
-
-    # 若最后一天不是今天，用实时 ETF 价补今天
-    today = datetime.datetime.now(CN).strftime("%Y-%m-%d")
-    if dates and dates[-1] != today:
-        cur = _fetch_cn("sh518880")
-        if cur and cur["p"] > 0:
-            dates.append(today)
-            ratios.append(cur["p"] / G[dates[-2]])
-
-    win = ratios[-DAILY_SD_WIN:]
-    mu = sum(win) / len(win)
-    sd = (sum((x - mu) ** 2 for x in win) / len(win)) ** 0.5
-    z = (ratios[-1] - mu) / sd if sd > 1e-12 else 0.0
-    return {"z": z, "mu": mu, "sd": sd, "ratio": ratios[-1],
-            "dates": dates, "last_idx": len(dates) - 1}
-
-
-def _daily_worker():
-    """每分钟检查：14:50 算信号 / 处理 pending / 到期平仓"""
-    _daily_load()
-
-    # 启动先算一次，让看板立即有数（不写 last_calc，14:50 仍会正式计算）
-    try:
-        r0 = daily_calc()
-        with _daily_lock:
-            _daily["z"] = round(r0["z"], 3)
-            _daily["mu"] = r0["mu"]
-            _daily["sd"] = r0["sd"]
-            _daily["ratio"] = r0["ratio"]
-    except Exception as ex:
-        with _daily_lock:
-            _daily["err"] = "预热失败 %s" % str(ex)[:60]
-
-    while _running:
-        try:
-            now = datetime.datetime.now(CN)
-            key = now.strftime("%Y-%m-%d")
-            hm = now.strftime("%H:%M")
-            trading_now = _cn_trading(now)
-
-            with _daily_lock:
-                need_calc = (_daily["last_calc"] != key) and (hm >= DAILY_AT) and trading_now
-                has_pending = bool(_daily["pending"])
-                has_pos = _daily["pos"] is not None
-
-            # 1) 处理 pending：用当前价入场（近似次日开盘买）
-            if has_pending and trading_now:
-                cur = _fetch_cn("sh518880")
-                if cur and cur["p"] > 0:
-                    with _daily_lock:
-                        sig = _daily["pending"].pop(0)
-                        _daily["pos"] = {
-                            "signalDate": sig["date"],
-                            "entryDate": key,
-                            "entry": cur["p"],
-                            "z": sig["z"],
-                            "holdDays": 0,
-                        }
-                        _daily_save()
-
-            # 2) 14:50 计算信号 / 检查到期
-            if need_calc:
-                r = daily_calc()
-                with _daily_lock:
-                    _daily["z"] = round(r["z"], 3)
-                    _daily["mu"] = r["mu"]
-                    _daily["sd"] = r["sd"]
-                    _daily["ratio"] = r["ratio"]
-                    _daily["last_calc"] = key
-                    _daily["err"] = None
-                    _daily_save()
-
-                # 到期平仓
-                with _daily_lock:
-                    pos = dict(_daily["pos"]) if _daily["pos"] else None
-                if pos and pos.get("entryDate") != key:
-                    # 用日线索引差算持有交易日
-                    idx = {d: i for i, d in enumerate(r["dates"])}
-                    i0 = idx.get(pos["entryDate"])
-                    i1 = r["last_idx"]
-                    held = (i1 - i0) if (i0 is not None) else pos.get("holdDays", 0)
-                    if held >= DAILY_HOLD:
-                        cur = _fetch_cn("sh518880")
-                        if cur and cur["p"] > 0:
-                            gross = (cur["p"] / pos["entry"] - 1) * 100
-                            # 趋势钱：COMEX 同期涨跌
-                            E2, G2 = _daily_series()
-                            gk = sorted(G2)
-                            g0 = G2.get(pos["entryDate"]) or G2[gk[-1]]
-                            g1 = G2[gk[-1]]
-                            beta = (g1 / g0 - 1) * 100 if g0 else 0.0
-                            rec = {
-                                "sigDate": pos["signalDate"],
-                                "entryDate": pos["entryDate"],
-                                "exitDate": key,
-                                "entry": round(pos["entry"], 3),
-                                "exit": round(cur["p"], 3),
-                                "z": pos["z"],
-                                "held": held,
-                                "gross": round(gross, 3),
-                                "alpha": round(gross - beta, 3),
-                                "beta": round(beta, 3),
-                                "net": round(gross - DAILY_COST, 3),
-                            }
-                            with _daily_lock:
-                                _daily["hist"].insert(0, rec)
-                                _daily["hist"] = _daily["hist"][:40]
-                                _daily["pos"] = None
-                                _daily["cum"] *= (1 + rec["net"] / 100.0)
-                                _daily["total"] += 1
-                                if rec["net"] > 0:
-                                    _daily["wins"] += 1
-                                _daily_save()
-
-                # 触发新信号
-                with _daily_lock:
-                    if r["z"] <= DAILY_K and _daily["pos"] is None \
-                            and not _daily["pending"]:
-                        _daily["pending"].append({"date": key, "z": round(r["z"], 3)})
-                        _daily_save()
-        except Exception as ex:
-            with _daily_lock:
-                _daily["err"] = "%s: %s" % (type(ex).__name__, str(ex)[:80])
-
-        time.sleep(60)
-
-
-def build_daily():
-    """给前端：日级 z 值、信号、持仓、历史"""
-    with _daily_lock:
-        d = dict(_daily)
-        d["hist"] = list(_daily["hist"][:20])
-        d["pending"] = list(_daily["pending"])
-        d["pos"] = dict(_daily["pos"]) if _daily["pos"] else None
-    d["k"] = DAILY_K
-    d["hold_days"] = DAILY_HOLD
-    d["equity"] = round(d["base"] * d["cum"], 2)
-    d["cum"] = round(d["cum"], 6)
-    cur = None
-    try:
-        cur = _fetch_cn("sh518880")
-    except Exception:
-        pass
-    d["etf"] = round(cur["p"], 3) if cur else None
-    if d["pos"] and cur:
-        d["pos"]["now"] = round((cur["p"] / d["pos"]["entry"] - 1) * 100, 3)
-    return d
 
 
 def build_signal():
@@ -1269,13 +979,6 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps(account_snapshot(), ensure_ascii=False))
             return
 
-        if path == "/api/daily":
-            try:
-                self._send(200, json.dumps(build_daily(), ensure_ascii=False))
-            except Exception:
-                self._send(500, json.dumps({"err": traceback.format_exc()}, ensure_ascii=False))
-            return
-
         if path == "/api/signal":
             try:
                 self._send(200, json.dumps(build_signal(), ensure_ascii=False))
@@ -1349,16 +1052,8 @@ def main():
     ts_ = threading.Thread(target=_sig_worker, daemon=True, name="signal")
     ts_.start()
 
-    # 日级引擎已停用（左总 2026-11-06 15:52：直接持黄金=赌方向，不是套利）
-    # 保留代码备查，不启动线程
-    if ENABLE_DAILY:
-        td_ = threading.Thread(target=_daily_worker, daemon=True, name="daily")
-        td_.start()
-        log("日级引擎: 背离 z<=%.1f -> 次日买, 持%d个交易日" % (DAILY_K, DAILY_HOLD))
-    else:
-        log("日级引擎已停用（只做秒级价差套利）")
-    log("信号引擎: 价差%d秒窗口, 入场%.1fσ, 出场%.1fσ, 最长%d秒" %
-        (SIG_WINDOW, SIG_K_ENTRY, SIG_K_EXIT, SIG_MAXHOLD))
+    log("信号引擎: 价差%d秒窗口, 入场%.1fσ, 出场%.1fσ, 最长%d秒, %s" %
+        (SIG_WINDOW, SIG_K_ENTRY, SIG_K_EXIT, SIG_MAXHOLD, ORDER_MODE))
 
     try:
         httpd = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
