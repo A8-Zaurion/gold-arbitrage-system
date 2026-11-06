@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# 运行时文件（每次启动重新生成，不入库）
+server.log
+server.pid
+
+# 大体积原始采样数据（研究用，需要时手动备份）
+log/probe_*.csv
+log/sge_*.csv
+
+# 临时截图
+*.png

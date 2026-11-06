@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>黄金套利监控 · 518880</title>
+<style>
+  :root{
+    --bg:#0b0e14; --panel:#12161f; --line:#1e2430;
+    --txt:#e6edf3; --dim:#7d8590;
+    --up:#ff4d4f; --dn:#2ecc71; --warn:#f5a623;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    background:var(--bg); color:var(--txt);
+    font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif;
+    height:100vh; display:flex; flex-direction:column; overflow:hidden;
+  }
+  header{
+    display:flex; align-items:center; gap:14px;
+    padding:10px 20px; background:var(--panel);
+    border-bottom:1px solid var(--line); flex-shrink:0;
+  }
+  .title{font-size:16px;font-weight:600;letter-spacing:.5px}
+  .tag{
+    font-size:12px; padding:3px 10px; border-radius:11px;
+    border:1px solid var(--line); color:var(--dim); transition:all .3s;
+  }
+  .tag.on{color:#2ecc71;border-color:#1b3d26;background:#0f2417}
+  .tag.off{color:#8b949e}
+  .spacer{flex:1}
+  .clock{font-family:Consolas,monospace;font-variant-numeric:tabular-nums;font-size:14px;color:var(--dim)}
+
+  .cards{display:flex;gap:14px;padding:14px 20px 6px;flex-shrink:0}
+  .card{
+    flex:1; background:var(--panel); border:1px solid var(--line);
+    border-radius:10px; padding:12px 16px;
+  }
+  .lab{font-size:12px;color:var(--dim);letter-spacing:.5px}
+  .val{
+    font-size:30px; font-weight:700; letter-spacing:.5px;
+    font-family:Consolas,monospace; font-variant-numeric:tabular-nums;
+    margin-top:2px;
+  }
+  .sub{font-size:12px;color:var(--dim);margin-top:3px;font-family:Consolas,monospace}
+
+  .signal{
+    margin:8px 20px; padding:16px; border-radius:12px;
+    background:var(--panel); border:1px solid var(--line);
+    text-align:center; transition:all .3s; flex-shrink:0;
+  }
+  .signal.buy{border-color:#1b5e3a;background:#0d2418}
+  .signal.sell{border-color:#6b2023;background:#2a1214}
+  .dev{
+    font-size:44px; font-weight:700; letter-spacing:1px;
+    font-family:Consolas,monospace; font-variant-numeric:tabular-nums;
+    line-height:1.1;
+  }
+  .msg{font-size:15px;margin-top:6px;color:var(--dim);letter-spacing:.5px}
+
+  .chart-wrap{
+    flex:1; margin:4px 20px 8px; min-height:0;
+    background:var(--panel); border:1px solid var(--line);
+    border-radius:10px; overflow:hidden;
+  }
+  #cv{display:block;width:100%;height:100%}
+
+  footer{
+    flex-shrink:0; display:flex; gap:22px; align-items:center;
+    padding:7px 20px; font-size:12px; color:var(--dim);
+    background:var(--panel); border-top:1px solid var(--line);
+    font-variant-numeric:tabular-nums;
+  }
+  footer .warn{color:var(--warn)}
+</style>
+</head>
+<body>
+
+<header>
+  <span class="title">黄金套利监控</span>
+  <span class="tag" id="state">连接中…</span>
+  <span class="spacer"></span>
+  <span class="clock" id="clock">--:--:--</span>
+</header>
+
+<div class="cards">
+  <div class="card">
+    <div class="lab">COMEX 黄金</div>
+    <div class="val" id="goldP">--</div>
+    <div class="sub" id="goldSub">--</div>
+  </div>
+  <div class="card">
+    <div class="lab">518880 黄金ETF</div>
+    <div class="val" id="etfP">--</div>
+    <div class="sub" id="etfSub">--</div>
+  </div>
+</div>
+
+<div class="signal" id="sigBox">
+  <div class="dev" id="dev">--</div>
+  <div class="msg" id="msg">等待数据…</div>
+</div>
+
+<div class="chart-wrap">
+  <canvas id="cv"></canvas>
+</div>
+
+<footer>
+  <span id="baseInfo">基准比率 --</span>
+  <span id="thInfo">报警阈值 ±0.12%</span>
+  <span id="cntInfo">样本 0</span>
+  <span class="spacer" style="flex:1"></span>
+  <span id="hint">比率 = ETF价 ÷ 金价 · 偏离即信号</span>
+</footer>
+
+<script>
+(function(){
+  "use strict";
+
+  const elState=document.getElementById('state');
+  const elClock=document.getElementById('clock');
+  const elGoldP=document.getElementById('goldP');
+  const elGoldSub=document.getElementById('goldSub');
+  const elEtfP=document.getElementById('etfP');
+  const elEtfSub=document.getElementById('etfSub');
+  const elDev=document.getElementById('dev');
+  const elMsg=document.getElementById('msg');
+  const elSig=document.getElementById('sigBox');
+  const elBase=document.getElementById('baseInfo');
+  const elCnt=document.getElementById('cntInfo');
+  const cvs=document.getElementById('cv');
+  const ctx=cvs.getContext('2d');
+
+  const THRESH = 0.12;          // 偏离阈值 %
+  const WINDOW = 300;           // 保留最近 300 个采样（0.5s 一个 ≈ 2.5 分钟）
+  const hist = [];              // 比率历史
+  const devHist = [];           // 偏离历史（画图用）
+  let inFlight = false;
+  let lastBeep = 0;
+
+  function beep(kind){
+    const now = Date.now();
+    if (now - lastBeep < 3000) return;    // 3 秒内不重复响
+    lastBeep = now;
+    try{
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const ac = new AC();
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.connect(gain); gain.connect(ac.destination);
+      osc.frequency.value = kind === 'buy' ? 880 : 440;
+      osc.type = 'sine';
+      gain.gain.setValueAtTime(0.12, ac.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + 0.35);
+      osc.start(); osc.stop(ac.currentTime + 0.35);
+    }catch(e){}
+  }
+
+  function median(arr){
+    const a = arr.slice().sort((x,y)=>x-y);
+    const n = a.length;
+    return n % 2 ? a[(n-1)/2] : (a[n/2-1]+a[n/2])/2;
+  }
+
+  function draw(){
+    const W = cvs.clientWidth, H = cvs.clientHeight;
+    if (!W || !H) return;
+    const dpr = window.devicePixelRatio || 1;
+    cvs.width = Math.round(W*dpr); cvs.height = Math.round(H*dpr);
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+    ctx.clearRect(0,0,W,H);
+
+    const padL=12, padR=58, padT=14, padB=20;
+    const cw=W-padL-padR, chh=H-padT-padB;
+
+    if (devHist.length < 2){
+      ctx.fillStyle='#4a5464'; ctx.font='13px "Microsoft YaHei"';
+      ctx.textAlign='center'; ctx.textBaseline='middle';
+      ctx.fillText('数据积累中…', W/2, H/2);
+      return;
+    }
+
+    let lo=Infinity, hi=-Infinity;
+    for (const v of devHist){ if(v<lo)lo=v; if(v>hi)hi=v; }
+    const bound = Math.max(Math.abs(lo), Math.abs(hi), THRESH*1.6);
+    lo = -bound; hi = bound;
+
+    const X = i => padL + (i/(devHist.length-1))*cw;
+    const Y = v => padT + (1-(v-lo)/(hi-lo))*chh;
+
+    // 横向网格 + 刻度
+    ctx.strokeStyle='rgba(30,36,48,.9)'; ctx.lineWidth=1;
+    ctx.font='10px Consolas,monospace'; ctx.fillStyle='#5a6472';
+    ctx.textAlign='left'; ctx.textBaseline='middle';
+    for (let k=0;k<=4;k++){
+      const v = hi - (hi-lo)*k/4;
+      const y = Y(v);
+      ctx.beginPath(); ctx.moveTo(padL,y); ctx.lineTo(padL+cw,y); ctx.stroke();
+      ctx.fillText(v.toFixed(3)+'%', padL+cw+6, y);
+    }
+
+    // 阈值线
+    ctx.setLineDash([4,4]);
+    for (const th of [THRESH, -THRESH]){
+      ctx.strokeStyle = th>0 ? 'rgba(255,77,79,.5)' : 'rgba(46,204,113,.5)';
+      ctx.beginPath(); ctx.moveTo(padL,Y(th)); ctx.lineTo(padL+cw,Y(th)); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    // 零轴
+    ctx.strokeStyle='rgba(120,132,150,.55)';
+    ctx.beginPath(); ctx.moveTo(padL,Y(0)); ctx.lineTo(padL+cw,Y(0)); ctx.stroke();
+
+    // 曲线
+    ctx.beginPath();
+    for (let i=0;i<devHist.length;i++){
+      const x=X(i), y=Y(devHist[i]);
+      i?ctx.lineTo(x,y):ctx.moveTo(x,y);
+    }
+    ctx.strokeStyle='#ffd666'; ctx.lineWidth=1.5; ctx.lineJoin='round'; ctx.stroke();
+
+    // 最新点
+    const lx=X(devHist.length-1), ly=Y(devHist[devHist.length-1]);
+    ctx.beginPath(); ctx.arc(lx,ly,3,0,Math.PI*2);
+    ctx.fillStyle='#ffd666'; ctx.fill();
+  }
+
+  async function tick(){
+    if (inFlight) return;
+    inFlight = true;
+    try{
+      const r = await fetch('/api/gold', {cache:'no-store'});
+      const d = await r.json();
+
+      elClock.textContent = d.bj || '--:--:--';
+      if (d.trading){
+        elState.textContent = '交易中';
+        elState.className = 'tag on';
+      } else {
+        elState.textContent = '休市';
+        elState.className = 'tag off';
+      }
+
+      if (d.gold){
+        elGoldP.textContent = d.gold.p.toFixed(2);
+        const c = d.gold.pc >= 0 ? 'up' : 'dn';
+        elGoldP.style.color = d.gold.pc >= 0 ? 'var(--up)' : 'var(--dn)';
+        elGoldSub.textContent = (d.gold.pc>=0?'+':'') + d.gold.pc.toFixed(2) + '%   ' + (d.gold.t||'');
+      }
+      if (d.etf){
+        elEtfP.textContent = d.etf.p.toFixed(3);
+        elEtfP.style.color = d.etf.pc >= 0 ? 'var(--up)' : 'var(--dn)';
+        elEtfSub.textContent = (d.etf.pc>=0?'+':'') + d.etf.pc.toFixed(2) + '%   ' + (d.etf.t||'');
+      }
+
+      if (!d.ratio){
+        elMsg.textContent = '数据不完整';
+        inFlight = false;
+        return;
+      }
+
+      hist.push(d.ratio);
+      while (hist.length > WINDOW) hist.shift();
+
+      // 基准 = 最近 WINDOW 个比率的中位数（抗瞬时跳变）
+      const base = median(hist);
+      const dev = (d.ratio - base) / base * 100;
+
+      devHist.push(dev);
+      while (devHist.length > WINDOW) devHist.shift();
+
+      elDev.textContent = (dev>=0?'+':'') + dev.toFixed(3) + '%';
+      elBase.textContent = '基准比率 ' + base.toFixed(8) + '（' + hist.length + ' 样本）';
+      elCnt.textContent = '样本 ' + hist.length;
+
+      if (dev >= THRESH){
+        elDev.style.color = 'var(--up)';
+        elSig.className = 'signal sell';
+        elMsg.textContent = 'ETF 相对金价偏贵 ' + dev.toFixed(2) + '% → 考虑卖出 / 等待回落';
+        if (d.trading) beep('sell');
+      } else if (dev <= -THRESH){
+        elDev.style.color = 'var(--dn)';
+        elSig.className = 'signal buy';
+        elMsg.textContent = 'ETF 相对金价偏便宜 ' + Math.abs(dev).toFixed(2) + '% → 考虑买入 / 等待补涨';
+        if (d.trading) beep('buy');
+      } else {
+        elDev.style.color = 'var(--dim)';
+        elSig.className = 'signal';
+        elMsg.textContent = d.trading ? '在正常区间内，观望' : '休市中，仅记录不下单';
+      }
+
+      draw();
+    }catch(e){
+      elState.textContent = '连接失败';
+      elState.className = 'tag off';
+    }finally{
+      inFlight = false;
+    }
+  }
+
+  window.addEventListener('resize', draw);
+  tick();
+  setInterval(tick, 500);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,63 @@
+# 美股看板 · 股票池
+# ---------------------------------------------
+# 用 [分组名] 划分区块，程序按分组名判断类型：
+#   分组名以「期货」开头 → 走外盘期货接口（有实时数据）
+#   分组名以「指数」开头 → 走指数接口（注意：指数没有盘前数据，只显示昨收）
+#   其余分组          → 走普通个股/ETF 接口（有盘前数据）
+# 一行一个代码，支持 # 注释。改完保存，10 秒内自动生效，不用重启。
+
+[指数]
+$IXIC
+$NDX
+$DJI
+$INX
+$SOX
+
+[期货]
+NQ
+ES
+YM
+GC
+
+[ETF-宽基]
+SPY
+QQQ
+IWM
+DIA
+
+[ETF-行业]
+XLK
+XLF
+XLE
+XLV
+XLY
+XLP
+XLI
+XLB
+XLU
+XLRE
+XLC
+
+[ETF-中概]
+KWEB
+FXI
+MCHI
+
+[ETF-商品债券]
+GLD
+USO
+TLT
+
+[ETF-杠杆]
+SOXL
+TQQQ
+TSLL
+
+[个股]
+AAPL
+MSFT
+NVDA
+TSLA
+AMZN
+GOOGL
+META
