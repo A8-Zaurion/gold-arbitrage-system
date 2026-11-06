@@ -1009,13 +1009,17 @@ def _sig_worker():
                             _sig["order"] = None
                             _sig["fills"] += 1
                             if od["side"] == "buy":
+                                # 限价买单挂 8.248，价格杀到 8.246 就成交在 8.246（价格优先，改善归你）
+                                fill_px = min(od["px"], etf)
                                 _sig["pos"] = {
-                                    "t0": now, "entry": od["px"], "cmx": cmx, "z0": od["z0"],
+                                    "t0": now, "entry": fill_px, "cmx": cmx, "z0": od["z0"],
                                     "start": datetime.datetime.fromtimestamp(od["t0"], CN).strftime("%H:%M:%S"),
                                     "wait": round(now - od["t0"], 1),
                                 }
                             else:
-                                _sig_close(od["pos"], od["px"], cmx, _sig["z"], now,
+                                # 限价卖单同理：价格冲上去就成交在更高的价
+                                fill_px = max(od["px"], etf)
+                                _sig_close(od["pos"], fill_px, cmx, _sig["z"], now,
                                            "限价成交", COST_LIMIT)
                         elif now - od["t0"] >= SIG_LIMIT_WAIT:
                             _sig["order"] = None
