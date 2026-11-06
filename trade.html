@@ -11,6 +11,9 @@
     --up:#ff4d4f; --dn:#2ecc71; --warn:#f5a623;
   }
   *{box-sizing:border-box;margin:0;padding:0}
+  /* 去掉所有可见滚动条：列表靠自动刷新显示最新记录，不需要手动滚 */
+  ::-webkit-scrollbar{width:0;height:0;display:none}
+  *{scrollbar-width:none;-ms-overflow-style:none}
   body{
     background:var(--bg); color:var(--txt);
     font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif;
@@ -351,6 +354,7 @@
   let acct = {init:10000, cash:10000, shares:0, trades:[]};
   let lastPrice = 0, lastDev = null, lastGold = 0, trading = false;
   let inFlight = false, busy = false;
+  let lastAcctPull = 0;      // 上次拉账本的时间戳（节流用）
 
   function fmt(n){
     return Number(n).toLocaleString('zh-CN', {minimumFractionDigits:2, maximumFractionDigits:2});
@@ -481,7 +485,13 @@
                              + (d.etf.t||'');
       }
 
-      renderAccount();
+      // 账本/成交记录：每 3 秒重新拉一次，不用手动刷新就能跟上引擎成交
+      if (Date.now() - lastAcctPull >= 3000){
+        lastAcctPull = Date.now();
+        await pullAccount();          // 内部会 renderAccount()
+      } else {
+        renderAccount();              // 其余时间用内存数据重绘（带最新价）
+      }
     }catch(e){
       elState.textContent = '连接失败';
       elState.className = 'tag off';
