@@ -17,3 +17,6 @@ log/sge_*.csv
 # 临时比对文件
 log/_*.json
 log/_*.js
+
+# 秒级采样（每天两万多行，不入库，回测用）
+log/ticks_*.csv

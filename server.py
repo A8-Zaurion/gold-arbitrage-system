@@ -776,7 +776,7 @@ def do_trade(action, price, dev=None, gold=None):
 #   成本 0.04% → 净 -0.023%/笔（成本过高，靠记录验证）
 # ================================================================
 SIG_WINDOW = 30        # 价差回看窗口（秒）
-SIG_K_ENTRY = 2.0      # 入场：价差 <= mu - K*σ
+SIG_K_ENTRY = 2.5      # 入场：价差 <= mu - K*σ（回测 2.5σ 净 +0.0085%/笔，2.0σ 是 -0.0018%）
 SIG_K_EXIT = 0.3       # 出场：价差 >= mu - K*σ（视为已收敛）
 SIG_MAXHOLD = 60       # 最长持有（秒），到点无条件平仓
 SIG_TICK = 0.5         # 采样间隔（秒）
@@ -784,13 +784,17 @@ SIG_KEEP = 1800        # tick 保留时长（秒）
 SIG_SD_WIN = 1200      # σ 估计窗口（秒）
 SIG_MIN_SD_N = 60      # 至少这么多价差点才敢交易
 SIG_WARMUP = 120       # 启动预热（秒），σ 60个点即够，2分钟保守值
-# ---- 成本假设（左总 2026-11-06 14:46 决定：改限价单口径）----
-# 限价单 = 挂在自己认的价位等市场来成交，不吃滑点
-#   佣金 万0.5 = 0.005% 单边 -> 0.010% 双边
-# 代价：可能等不到（价格跑掉），等不到就撤单放弃这一次信号
-#   这是要实测的核心指标：挂单成交率
-COST_LIMIT = 0.010     # 限价成交：只有佣金
-COST_ROUND = 0.034     # 市价强平：佣金 0.010% + 1档滑点 0.024%（只在限价卖不掉时兜底用）
+# ---- 成交方式（2026-11-06 16:47 按回测结果改回吃对手价）----
+# 回测（今天真实 10 分钟秒级数据，backtest_passive.py）：
+#   被动挂买一/卖一：成交率 0~67%，且逆向选择，2.0σ 净 -0.094%/笔
+#   主动吃对手价  ：成交率 100%，2.5σ 净 +0.0085%/笔（4 笔）
+# 结论：挂在买一/卖一 等对手来 = 只在最不利时成交，卖单根本挂不上。
+# 所以改成"限价单挂对手价"：买单挂卖一价、卖单挂买一价，挂上即成交，
+# 既有价格上限（不会吃穿），又不至于挂空。
+ORDER_MODE = "take"    # take = 挂对手价立即成交；passive = 挂买一卖一等对手
+COST_TAKE = 0.022      # 吃对手价：佣金 0.010% + 买卖各半档 0.012%
+COST_LIMIT = 0.010     # 纯被动成交：只有佣金（实测不可行，保留备查）
+COST_ROUND = 0.034     # 市价追单：佣金 0.010% + 1档滑点 0.024%（最差，已弃用）
 SIG_LIMIT_WAIT = 6     # 限价单最多挂几秒，超过就撤（买单放弃 / 卖单市价强平）
 DAILY_COST = 0.010     # 日级双边成本：万0.5佣金（持3天，集合竞价挂限价单）
 
@@ -937,6 +941,39 @@ def _sig_close(p, etf, cmx, z, now, why, cost=COST_LIMIT):
         _sig["wins"] += 1
 
 
+_tick_lock = threading.Lock()
+_tick_fh = None       # 采样落盘的文件句柄（见 _tick_log）
+_tick_day = None
+
+
+def _tick_log(ts, cmx, etf, bid, ask):
+    """每次采样落盘（含盘口），盘后用来做真实回测。
+    比 probe_second.py 更全：那个要手动跑，这个是引擎常驻，全天不断。
+    """
+    global _tick_fh, _tick_day
+    try:
+        day = datetime.datetime.now(CN).strftime("%Y%m%d")
+        with _tick_lock:
+            if _tick_day != day:
+                if _tick_fh:
+                    try:
+                        _tick_fh.close()
+                    except Exception:
+                        pass
+                fn = os.path.join(SIG_LOG_DIR, "ticks_%s.csv" % day)
+                is_new = not os.path.exists(fn)
+                _tick_fh = open(fn, "a", encoding="utf-8", newline="")
+                if is_new:
+                    _tick_fh.write("ts,bj,comex,etf,bid,ask\n")
+                _tick_day = day
+            bj = datetime.datetime.fromtimestamp(ts, CN).strftime("%H:%M:%S")
+            _tick_fh.write("%.3f,%s,%.2f,%.3f,%.3f,%.3f\n"
+                           % (ts, bj, cmx, etf, bid, ask))
+            _tick_fh.flush()
+    except Exception:
+        pass
+
+
 def _sig_worker():
     """后台线程：持续采样 + 价差判定 + 自动买卖"""
     while _running:
@@ -945,6 +982,7 @@ def _sig_worker():
             cmx, etf, bid, ask = _sig_fetch()
             now = time.time()
             today = datetime.datetime.now(CN).strftime("%Y-%m-%d")
+            _tick_log(now, cmx, etf, bid, ask)
 
             with _sig_lock:
                 # 盘口：真实买卖价差是做市的毛利来源，必须记下来
@@ -1021,50 +1059,74 @@ def _sig_worker():
                             _sig["z"] = (spread - mu) / sd
                             _sig["ready"] = (now - _sig["t_start"] >= SIG_WARMUP)
 
-                    # ---- 挂单中：只有价格触及限价才算成交 ----
-                    od = _sig["order"]
-                    if od:
-                        hit = (etf <= od["px"]) if od["side"] == "buy" else (etf >= od["px"])
-                        if hit:
-                            _sig["order"] = None
-                            _sig["fills"] += 1
-                            # 被动挂单成交价就是挂单价（你排在队里，不享受穿价改善）
-                            fill_px = od["px"]
-                            if od["side"] == "buy":
+                    if ORDER_MODE == "take":
+                        # ===== 挂对手价：买吃卖一、卖吃买一，挂上即成交 =====
+                        if _sig["pos"]:
+                            p = _sig["pos"]
+                            z = _sig["z"]
+                            held = now - p["t0"]
+                            if (z is not None and z >= -SIG_K_EXIT) or held >= SIG_MAXHOLD:
+                                px = bid if bid > 0 else etf      # 卖出吃买一
+                                _sig["orders"] += 1
+                                _sig["fills"] += 1
+                                _sig_close(p, px, cmx, z, now, "吃买一平仓", COST_TAKE)
+                        else:
+                            if _sig["ready"] and _sig["z"] is not None \
+                                    and _sig["z"] <= -SIG_K_ENTRY:
+                                px = ask if ask > 0 else etf      # 买入吃卖一
+                                _sig["orders"] += 1
+                                _sig["fills"] += 1
                                 _sig["pos"] = {
-                                    "t0": now, "entry": fill_px, "cmx": cmx, "z0": od["z0"],
-                                    "start": datetime.datetime.fromtimestamp(od["t0"], CN).strftime("%H:%M:%S"),
-                                    "wait": round(now - od["t0"], 1),
+                                    "t0": now, "entry": px, "cmx": cmx, "z0": _sig["z"],
+                                    "start": datetime.datetime.fromtimestamp(now, CN).strftime("%H:%M:%S"),
+                                    "wait": 0,
                                 }
-                            else:
-                                _sig_close(od["pos"], fill_px, cmx, _sig["z"], now,
-                                           "限价成交", COST_LIMIT)
-                        elif now - od["t0"] >= SIG_LIMIT_WAIT:
-                            _sig["order"] = None
-                            if od["side"] == "sell":
-                                # 卖不掉才付滑点强平，兜底不留隔夜敞口
-                                _sig_close(od["pos"], etf, cmx, _sig["z"], now,
-                                           "限价未成交-市价强平", COST_ROUND)
-                            # 买单等不到 -> 撤单放弃这次信号，不计成交
+                    else:
+                        # ===== 被动挂单（实测成交率低、逆向选择，保留备查）=====
+                        # ---- 挂单中：只有价格触及限价才算成交 ----
+                        od = _sig["order"]
+                        if od:
+                            hit = (etf <= od["px"]) if od["side"] == "buy" else (etf >= od["px"])
+                            if hit:
+                                _sig["order"] = None
+                                _sig["fills"] += 1
+                                # 被动挂单成交价就是挂单价（你排在队里，不享受穿价改善）
+                                fill_px = od["px"]
+                                if od["side"] == "buy":
+                                    _sig["pos"] = {
+                                        "t0": now, "entry": fill_px, "cmx": cmx, "z0": od["z0"],
+                                        "start": datetime.datetime.fromtimestamp(od["t0"], CN).strftime("%H:%M:%S"),
+                                        "wait": round(now - od["t0"], 1),
+                                    }
+                                else:
+                                    _sig_close(od["pos"], fill_px, cmx, _sig["z"], now,
+                                               "限价成交", COST_LIMIT)
+                            elif now - od["t0"] >= SIG_LIMIT_WAIT:
+                                _sig["order"] = None
+                                if od["side"] == "sell":
+                                    # 卖不掉才付滑点强平，兜底不留隔夜敞口
+                                    _sig_close(od["pos"], etf, cmx, _sig["z"], now,
+                                               "限价未成交-市价强平", COST_ROUND)
+                                # 买单等不到 -> 撤单放弃这次信号，不计成交
 
-                    # ---- 持仓：该平了就挂卖一价，等对手来接 ----
-                    if _sig["pos"] and not _sig["order"]:
-                        p = _sig["pos"]
-                        z = _sig["z"]
-                        held = now - p["t0"]
-                        if (z is not None and z >= -SIG_K_EXIT) or held >= SIG_MAXHOLD:
-                            px = ask if ask > 0 else etf      # 挂卖一，被动等买盘
-                            _sig["order"] = {"side": "sell", "px": px, "t0": now, "pos": p,
-                                             "last": etf}
+                        # ---- 持仓：该平了就挂卖一价，等对手来接 ----
+                        if _sig["pos"] and not _sig["order"]:
+                            p = _sig["pos"]
+                            z = _sig["z"]
+                            held = now - p["t0"]
+                            if (z is not None and z >= -SIG_K_EXIT) or held >= SIG_MAXHOLD:
+                                px = ask if ask > 0 else etf      # 挂卖一，被动等买盘
+                                _sig["order"] = {"side": "sell", "px": px, "t0": now, "pos": p,
+                                                 "last": etf}
+                                _sig["orders"] += 1
+
+                        # ---- 空仓：信号触发就挂买一价，等对手砸给你 ----
+                        if (not _sig["pos"]) and (not _sig["order"]) and _sig["ready"] \
+                                and _sig["z"] is not None and _sig["z"] <= -SIG_K_ENTRY:
+                            px = bid if bid > 0 else etf          # 挂买一，被动等卖盘
+                            _sig["order"] = {"side": "buy", "px": px, "t0": now,
+                                             "z0": _sig["z"], "last": etf}
                             _sig["orders"] += 1
-
-                    # ---- 空仓：信号触发就挂买一价，等对手砸给你 ----
-                    if (not _sig["pos"]) and (not _sig["order"]) and _sig["ready"] \
-                            and _sig["z"] is not None and _sig["z"] <= -SIG_K_ENTRY:
-                        px = bid if bid > 0 else etf          # 挂买一，被动等卖盘
-                        _sig["order"] = {"side": "buy", "px": px, "t0": now,
-                                         "z0": _sig["z"], "last": etf}
-                        _sig["orders"] += 1
         except Exception as ex:
             with _sig_lock:
                 _sig["fail"] += 1
@@ -1388,6 +1450,8 @@ def build_signal():
         "fill_rate": round(n_fills / n_orders * 100, 0) if n_orders else None,
         "cost_limit": COST_LIMIT,
         "cost_round": COST_ROUND,
+        "cost_take": COST_TAKE,
+        "order_mode": ORDER_MODE,
         "wait": SIG_LIMIT_WAIT,
         "bid": bid,
         "ask": ask,

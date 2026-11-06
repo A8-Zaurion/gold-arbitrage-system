@@ -856,9 +856,11 @@
         + eq.toFixed(2) + '</b>'
         + '  (' + (pnl >= 0 ? '+' : '') + pnl.toFixed(2) + ')'
         + '   共 ' + d.total + ' 笔  胜率 ' + wr + '%'
-        + '   <span style="color:#5a6472">限价单 ' + d.orders + ' 挂 / '
-        + d.fills + ' 成'
-        + (d.fill_rate === null || d.fill_rate === undefined ? '' : ' ' + d.fill_rate + '%')
+        + '   <span style="color:#5a6472">'
+        + (d.order_mode === 'take'
+            ? '吃对手价 · 成本 ' + (d.cost_take||0.022).toFixed(3) + '%'
+            : '限价单 ' + d.orders + ' 挂 / ' + d.fills + ' 成'
+              + (d.fill_rate === null || d.fill_rate === undefined ? '' : ' ' + d.fill_rate + '%'))
         + '</span>';
       // 笔数/胜率一变就闪一下，确认这块是活的
       const key = d.total + '/' + d.wins + '/' + eq.toFixed(2);
