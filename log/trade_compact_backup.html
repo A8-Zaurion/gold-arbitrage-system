@@ -1,0 +1,947 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>黄金套利 · 交易看板</title>
+<style>
+  :root{
+    --bg:#0b0e14; --panel:#12161f; --line:#1e2430;
+    --txt:#e6edf3; --dim:#7d8590;
+    --up:#ff4d4f; --dn:#2ecc71; --warn:#f5a623;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    background:var(--bg); color:var(--txt);
+    font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif;
+    height:100vh; display:flex; flex-direction:column; overflow:hidden;
+    user-select:none;
+  }
+  header{
+    display:flex; align-items:center; gap:14px;
+    padding:11px 22px; background:var(--panel);
+    border-bottom:1px solid var(--line); flex-shrink:0;
+  }
+  .title{font-size:17px;font-weight:600;letter-spacing:.8px}
+  .tag{font-size:12px;padding:3px 11px;border-radius:11px;
+       border:1px solid var(--line);color:var(--dim);transition:all .3s}
+  .tag.on{color:#2ecc71;border-color:#1b3d26;background:#0f2417}
+  .tag.off{color:#8b949e}
+  .spacer{flex:1}
+  .clock{font-family:Consolas,monospace;font-variant-numeric:tabular-nums;
+         font-size:14px;color:var(--dim)}
+
+  /* 走势图 */
+  .chartwrap{
+    margin:10px 22px 0; flex-shrink:0;
+    background:var(--panel); border:1px solid var(--line);
+    border-radius:10px; overflow:hidden;
+  }
+  .legend{
+    display:flex; gap:20px; align-items:center;
+    padding:7px 14px 3px; font-size:12px; color:var(--dim);
+    font-variant-numeric:tabular-nums;
+  }
+  .legend b{font-family:Consolas,monospace;font-size:13px;font-weight:600}
+  .legend .g b{color:#f5a623}
+  .legend .e b{color:#e6edf3}
+  .legend .gap b{color:#5ac8fa}
+  .legend .sp{flex:1}
+  #chart{display:block;width:100%;height:170px}
+
+  /* 信号监控 */
+  .sig{
+    margin:10px 22px 0; flex-shrink:0;
+    background:var(--panel); border:1px solid var(--line);
+    border-radius:10px; padding:10px 14px;
+  }
+  .sig-top{display:flex;align-items:baseline;gap:12px;font-variant-numeric:tabular-nums}
+  .sig-lab{font-size:12px;color:var(--dim)}
+  .sig-val{font-size:26px;font-family:Consolas,monospace;font-weight:700;letter-spacing:-.5px}
+  .sig-need{font-size:11px;color:var(--dim);margin-left:auto}
+  .sig-acc{font-size:11px;color:var(--dim);margin-top:4px;
+           font-family:Consolas,monospace;font-variant-numeric:tabular-nums}
+  .sig-bar{position:relative;height:8px;background:#141a24;border-radius:4px;margin:7px 0 5px;overflow:hidden}
+  .sig-fill{position:absolute;left:0;top:0;bottom:0;width:0;border-radius:4px;
+            background:linear-gradient(90deg,#1d4e63,#5ac8fa);transition:width .3s}
+  .sig-fill.hot{background:linear-gradient(90deg,#8b1f22,#ff4d4f)}
+  .sig-mark{position:absolute;top:-2px;bottom:-2px;width:2px;background:#ffd666;opacity:.8}
+  .sig-pos{
+    margin-top:6px;padding:6px 10px;border-radius:6px;
+    background:#12212b;border:1px solid #1d4e63;
+    font-size:12px;font-family:Consolas,monospace;
+    display:flex;gap:14px;align-items:center;
+  }
+  .sig-pos.on{background:#132a1f;border-color:#1e5c3a}
+  .sig-hist .h span:nth-child(1){width:56px}
+  .sig-hist{margin-top:5px;font-size:10px;font-family:Consolas,monospace;color:var(--dim);
+            max-height:88px;overflow-y:auto}
+  .sig-hist .h{display:flex;gap:10px;padding:1px 0}
+  .sig-dot{width:7px;height:7px;border-radius:50%;display:inline-block}
+  .auto-bar{
+    margin:8px 22px 0; padding:9px 14px; flex-shrink:0;
+    background:#0f1a22; border:1px solid #1d3d4e; border-radius:8px;
+    display:flex; align-items:center; gap:9px;
+    font-size:12px; color:#7fa8bd; letter-spacing:.3px;
+  }
+  .auto-dot{
+    width:8px; height:8px; border-radius:50%; background:#2ecc71;
+    box-shadow:0 0 0 0 rgba(46,204,113,.6);
+    animation:pulse 1.8s infinite;
+  }
+  .auto-dot.halt{background:#ff4d4f; animation:none}
+  @keyframes pulse{
+    0%{box-shadow:0 0 0 0 rgba(46,204,113,.55)}
+    70%{box-shadow:0 0 0 7px rgba(46,204,113,0)}
+    100%{box-shadow:0 0 0 0 rgba(46,204,113,0)}
+  }
+  /* 日级趋势卡片 */
+  .daily{
+    margin:10px 22px 0; flex-shrink:0;
+    background:var(--panel); border:1px solid #2a3550;
+    border-radius:10px; padding:10px 14px;
+  }
+  .daily-top{display:flex;align-items:baseline;gap:12px;font-variant-numeric:tabular-nums}
+  .daily-tag{
+    font-size:10px;padding:1px 7px;border-radius:8px;
+    background:#1a2440;color:#8ba4d9;border:1px solid #2a3a60;
+  }
+  .daily-lab{font-size:12px;color:var(--dim)}
+  .daily-val{font-size:24px;font-family:Consolas,monospace;font-weight:700;letter-spacing:-.5px}
+  .daily-need{font-size:11px;color:var(--dim);margin-left:auto;text-align:right;line-height:1.5}
+  .daily-bar{position:relative;height:7px;background:#141a24;border-radius:4px;margin:7px 0 5px;overflow:hidden}
+  .daily-fill{position:absolute;left:0;top:0;bottom:0;width:0;border-radius:4px;
+              background:linear-gradient(90deg,#2a3a60,#6b8fd6);transition:width .3s}
+  .daily-fill.hot{background:linear-gradient(90deg,#8b1f22,#ff4d4f)}
+  .daily-acc{font-size:11px;color:var(--dim);font-family:Consolas,monospace;
+             font-variant-numeric:tabular-nums}
+  .daily-list{margin-top:5px;font-size:11px;font-family:Consolas,monospace;color:var(--dim);
+              max-height:60px;overflow-y:auto}
+  .daily-list .h{display:flex;gap:9px;padding:1px 0}
+  .grid4{
+    display:grid; grid-template-columns:repeat(4,1fr);
+    gap:8px; padding:8px 22px 6px; flex-shrink:0;
+  }
+  .grid4 .cell{padding:7px 10px}
+  .grid4 .num{font-size:17px}
+  .grid4 .lab{font-size:10px}
+  .grid4 .sub{font-size:10px}
+  .grid2{display:flex;gap:16px;padding:10px 22px 4px;flex-shrink:0}
+  .cell{flex:1;background:var(--panel);border:1px solid var(--line);
+        border-radius:10px;padding:11px 16px}
+  .lab{font-size:12px;color:var(--dim);letter-spacing:.5px}
+  .num{font-size:28px;font-weight:700;font-family:Consolas,monospace;
+       font-variant-numeric:tabular-nums;margin-top:1px;letter-spacing:.3px}
+  .sub{font-size:12px;color:var(--dim);font-family:Consolas,monospace;margin-top:2px}
+
+  /* 偏离条 */
+  .devwrap{padding:10px 22px 4px;flex-shrink:0}
+  .devhead{display:flex;align-items:baseline;gap:12px;margin-bottom:7px}
+  .devval{font-size:34px;font-weight:700;font-family:Consolas,monospace;
+          font-variant-numeric:tabular-nums;line-height:1}
+  .devmsg{font-size:14px;color:var(--dim);letter-spacing:.5px}
+  .bar{
+    position:relative;height:26px;border-radius:7px;
+    background:linear-gradient(90deg,
+      rgba(46,204,113,.22) 0%, rgba(46,204,113,.05) 26%,
+      rgba(30,36,48,.6) 46%, rgba(30,36,48,.6) 54%,
+      rgba(255,77,79,.05) 74%, rgba(255,77,79,.22) 100%);
+    border:1px solid var(--line);overflow:hidden;
+  }
+  .bar .mid{position:absolute;left:50%;top:0;bottom:0;width:1px;
+            background:rgba(150,160,175,.5)}
+  .bar .th{position:absolute;top:0;bottom:0;width:2px;background:rgba(245,166,35,.75)}
+  .bar .th.l{left:26%}
+  .bar .th.r{left:74%}
+  .bar .needle{
+    position:absolute;top:2px;bottom:2px;width:6px;margin-left:-3px;
+    border-radius:3px;background:#ffd666;
+    transition:left .45s cubic-bezier(.2,.8,.2,1), background .3s;
+    box-shadow:0 0 10px rgba(255,214,102,.55);
+  }
+  .bar .needle.hot{background:var(--up);box-shadow:0 0 12px rgba(255,77,79,.6)}
+  .bar .needle.cold{background:var(--dn);box-shadow:0 0 12px rgba(46,204,113,.6)}
+
+  /* 资金 */
+  .money{display:flex;gap:16px;padding:12px 22px 4px;flex-shrink:0}
+  .mcell{flex:1;background:var(--panel);border:1px solid var(--line);
+         border-radius:10px;padding:10px 16px}
+  .mnum{font-size:22px;font-weight:700;font-family:Consolas,monospace;
+        font-variant-numeric:tabular-nums;margin-top:1px}
+
+  /* 按钮 */
+  .acts{display:flex;gap:16px;padding:14px 22px 6px;flex-shrink:0}
+  .btn{
+    flex:1;padding:15px 0;border-radius:10px;border:1px solid var(--line);
+    font-size:17px;font-weight:600;letter-spacing:3px;cursor:pointer;
+    font-family:inherit;transition:all .15s;color:var(--txt);
+    background:#161b24;
+  }
+  .btn:active{transform:scale(.985)}
+  .btn.buy{background:#3a1114;border-color:#6b2023;color:#ff7a7c}
+  .btn.buy:hover{background:#4a1619}
+  .btn.sell{background:#0d2a1a;border-color:#1b5e3a;color:#4ee08a}
+  .btn.sell:hover{background:#123a24}
+  .btn:disabled{opacity:.35;cursor:not-allowed;transform:none}
+
+  /* 记录 */
+  .split{
+    display:grid; grid-template-columns:repeat(4,1fr);
+    gap:1px; background:var(--line);
+    border-bottom:1px solid var(--line); flex-shrink:0;
+  }
+  .sp-item{
+    background:var(--panel); padding:7px 10px;
+    display:flex; flex-direction:column; gap:1px;
+    font-variant-numeric:tabular-nums;
+  }
+  .sp-k{font-size:10px;color:var(--dim)}
+  .sp-item b{font-size:14px;font-family:Consolas,monospace;font-weight:600}
+  .sp-n{font-size:9px;color:#3d4757}
+  .pairline{
+    padding:2px 12px 6px 12px; font-size:10px;
+    color:var(--dim); font-family:Consolas,monospace;
+    border-bottom:1px solid rgba(30,36,48,.6);
+    letter-spacing:.2px;
+  }
+  .logwrap{display:none !important}
+  .logwrap_real{flex:1;min-height:0;display:flex;flex-direction:column;
+           padding:6px 22px 12px}
+  .loghead{font-size:12px;color:var(--dim);padding:4px 0 6px;letter-spacing:.5px}
+  .log{flex:1;overflow-y:auto;background:var(--panel);
+       border:1px solid var(--line);border-radius:10px}
+  .row{display:flex;gap:10px;padding:7px 14px;font-size:12.5px;
+       font-family:Consolas,monospace;font-variant-numeric:tabular-nums;
+       border-bottom:1px solid rgba(30,36,48,.5)}
+  .row:last-child{border-bottom:none}
+  .row .t{color:#5a6472;width:64px;flex-shrink:0}
+  .row .a{width:34px;flex-shrink:0;font-weight:600}
+  .row .a.b{color:var(--up)}
+  .row .a.s{color:var(--dn)}
+  .row .p{flex:1;text-align:right}
+  .row .m{flex:1;text-align:right;color:var(--dim)}
+  .empty{color:#4a5464;font-size:12.5px;padding:20px;text-align:center}
+
+  .toast{
+    position:fixed;left:50%;top:22px;transform:translateX(-50%) translateY(-14px);
+    background:#1b2230;border:1px solid var(--line);color:var(--txt);
+    padding:9px 20px;border-radius:9px;font-size:13.5px;
+    opacity:0;transition:all .28s;pointer-events:none;z-index:9;
+  }
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+</style>
+</head>
+<body>
+
+<header>
+  <span class="title">黄金套利</span>
+  <span class="tag" id="state">连接中…</span>
+  <span class="spacer"></span>
+  <span class="clock" id="clock">--:--:--</span>
+</header>
+
+<div class="chartwrap">
+  <div class="legend">
+    <span class="g">金价 <b id="lg">--</b></span>
+    <span class="e">ETF <b id="le">--</b></span>
+    <span class="gap">背离 <b id="lgap">--</b></span>
+    <span class="sp"></span>
+    <span id="lgoldPx">--</span>
+    <span id="letfPx">--</span>
+  </div>
+  <canvas id="chart"></canvas>
+</div>
+
+<div class="sig">
+  <div class="sig-top">
+    <span class="sig-lab">价差 z 值</span><span class="daily-tag" style="background:#3a2a10;color:#ffd666;border-color:#5c4318">市价单口径</span>
+    <span class="sig-val" id="sigChg">--</span>
+    <span class="sig-lab" id="sigCmx">--</span>
+    <span class="sig-need" id="sigNeed">入场 -2.0σ</span>
+  </div>
+  <div class="sig-acc" id="sigAcc"></div>
+  <div class="sig-bar">
+    <div class="sig-fill" id="sigFill"></div>
+    <div class="sig-mark" id="sigMark"></div>
+  </div>
+  <div class="sig-pos" id="sigPos" style="display:none">--</div>
+  <div class="sig-hist" id="sigHist"></div>
+</div>
+
+<div class="daily">
+  <div class="daily-top">
+    <span class="daily-tag">日级趋势</span>
+    <span class="daily-lab">背离 z 值</span>
+    <span class="daily-val" id="dVal">--</span>
+    <span class="daily-need" id="dNeed">阈值 -1.5σ · 持 3 天</span>
+  </div>
+  <div class="daily-bar"><div class="daily-fill" id="dFill"></div></div>
+  <div class="daily-acc" id="dAcc">--</div>
+  <div class="daily-list" id="dList"></div>
+</div>
+
+<div class="grid4">
+  <div class="cell">
+    <div class="lab">COMEX 黄金</div>
+    <div class="num" id="goldP">--</div>
+    <div class="sub" id="goldSub">--</div>
+  </div>
+  <div class="cell">
+    <div class="lab">518880 ETF</div>
+    <div class="num" id="etfP">--</div>
+    <div class="sub" id="etfSub">--</div>
+  </div>
+  <div class="cell">
+    <div class="lab">总资产</div>
+    <div class="num" id="total">10,000.00</div>
+    <div class="sub" id="pnl">+0.00 (+0.00%)</div>
+  </div>
+  <div class="cell">
+    <div class="lab">现金 / 持仓</div>
+    <div class="num" id="cash">10,000.00</div>
+    <div class="sub" id="hold">持仓 0 份 · 市值 0.00</div>
+  </div>
+</div>
+
+<div class="logwrap">
+  <div class="loghead">交易记录</div>
+  <div class="split" id="split">
+    <div class="sp-item"><span class="sp-k">偏离钱</span><b id="spDev">—</b><span class="sp-n">alpha</span></div>
+    <div class="sp-item"><span class="sp-k">趋势钱</span><b id="spTrend">—</b><span class="sp-n">beta</span></div>
+    <div class="sp-item"><span class="sp-k">手续费</span><b id="spFee">—</b><span class="sp-n">成本</span></div>
+    <div class="sp-item"><span class="sp-k">已平仓</span><b id="spN">0</b><span class="sp-n" id="spHold">—</span></div>
+  </div>
+  <div class="log" id="log"><div class="empty">还没有交易</div></div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(function(){
+  "use strict";
+
+  const $ = id => document.getElementById(id);
+  const elState=$('state'), elClock=$('clock');
+  const elGoldP=$('goldP'), elGoldSub=$('goldSub');
+  const elEtfP=$('etfP'), elEtfSub=$('etfSub');
+  const elDev=$('dev'), elDevMsg=$('devMsg'), elNeedle=$('needle');
+  const elTotal=$('total'), elPnl=$('pnl'), elCash=$('cash'), elHold=$('hold');
+  const elLog=$('log'), elToast=$('toast');
+  const elSpDev=$('spDev'), elSpTrend=$('spTrend'), elSpFee=$('spFee');
+  const elSpN=$('spN'), elSpHold=$('spHold');
+  const elAutoDot=$('autoDot'), elAutoTxt=$('autoTxt'), elAutoBar=$('autoBar');
+
+  const THRESH = 0.16;      // 阈值（0.16% ≈ 1.5 个标准差）
+  const WINDOW = 300;       // 比率窗口（0.5s 一个 ≈ 2.5 分钟）
+  const hist = [];
+  let acct = {init:10000, cash:10000, shares:0, trades:[]};
+  let lastPrice = 0, lastDev = null, lastGold = 0, trading = false;
+  let inFlight = false, busy = false;
+
+  function fmt(n){
+    return Number(n).toLocaleString('zh-CN', {minimumFractionDigits:2, maximumFractionDigits:2});
+  }
+
+  function toast(msg){
+    elToast.textContent = msg;
+    elToast.classList.add('show');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(()=>elToast.classList.remove('show'), 1800);
+  }
+
+  function median(a){
+    const s = a.slice().sort((x,y)=>x-y), n = s.length;
+    return n % 2 ? s[(n-1)/2] : (s[n/2-1]+s[n/2])/2;
+  }
+
+  function renderAccount(){
+    const mv = acct.shares * lastPrice;
+    const total = acct.cash + mv;
+    const pnl = total - acct.init;
+    const pct = acct.init ? (total/acct.init - 1) * 100 : 0;
+
+    elTotal.textContent = fmt(total);
+    elCash.textContent = fmt(acct.cash);
+    elHold.textContent = '持仓 ' + acct.shares + ' 份 · 市值 ' + fmt(mv);
+    elPnl.textContent = (pnl>=0?'+':'') + fmt(pnl) + ' (' + (pct>=0?'+':'') + pct.toFixed(2) + '%)';
+    elPnl.style.color = pnl > 0 ? 'var(--up)' : (pnl < 0 ? 'var(--dn)' : 'var(--dim)');
+
+    // 两种钱汇总
+    const st = acct.stat || {n:0};
+    if (st.n > 0 && elSpDev){
+      const pctv = v => (v>=0?'+':'') + v.toFixed(3) + '%';
+      elSpDev.textContent = pctv(st.dev);
+      elSpDev.style.color = st.dev >= 0 ? 'var(--up)' : 'var(--dn)';
+      elSpTrend.textContent = pctv(st.trend);
+      elSpTrend.style.color = st.trend >= 0 ? 'var(--up)' : 'var(--dn)';
+      elSpFee.textContent = '-' + st.fee.toFixed(3) + '%';
+      elSpN.textContent = st.n + ' 笔 · 胜率' + st.win + '%';
+      elSpHold.textContent = '均持 ' + st.hold.toFixed(0) + ' 分';
+    }
+
+    // 托管状态（买卖全由 Python 引擎执行，这里只显示）
+    if (elAutoDot){
+      if (trading){
+        elAutoDot.className = 'auto-dot';
+        elAutoTxt.textContent = '引擎托管中 · 价差张开 -2σ 自动买入，收敛 -0.3σ 自动卖出';
+        elAutoBar.style.borderColor = '#1d3d4e';
+      } else {
+        elAutoDot.className = 'auto-dot halt';
+        elAutoTxt.textContent = '休市 · 引擎待机，13:00 自动恢复';
+        elAutoBar.style.borderColor = '#3d2a2a';
+      }
+    }
+
+    // 记录
+    if (acct.trades && acct.trades.length){
+      const frag = document.createDocumentFragment();
+      for (const t of acct.trades){
+        const d = document.createElement('div');
+        d.className = 'row';
+        const isBuy = t.act === 'buy';
+        d.innerHTML =
+          '<span class="t">' + t.t + '</span>' +
+          '<span class="a ' + (isBuy?'b':'s') + '">' + (isBuy?'买':'卖') + '</span>' +
+          '<span class="p">' + t.p.toFixed(3) + '</span>' +
+          '<span class="m">' + t.sh + ' 份</span>' +
+          '<span class="m">' + fmt(t.amt) + '</span>';
+        frag.appendChild(d);
+
+        // 卖出且已配对：显示这笔钱从哪来
+        if (t.pair){
+          const pl = document.createElement('div');
+          pl.className = 'pairline';
+          const p = t.pair;
+          const sgn = v => (v>=0?'+':'') + v.toFixed(3) + '%';
+          pl.innerHTML =
+            '持有 ' + p.holdMin.toFixed(0) + ' 分 · ' +
+            '<span style="color:' + (p.devPct>=0?'var(--up)':'var(--dn)') + '">偏离 ' + sgn(p.devPct) + '</span>  ' +
+            '<span style="color:' + (p.trendPct>=0?'var(--up)':'var(--dn)') + '">趋势 ' + sgn(p.trendPct) + '</span>  ' +
+            '<span style="color:#4a5464">手续费 -' + p.feePct.toFixed(3) + '%</span>';
+          frag.appendChild(pl);
+        }
+      }
+      elLog.innerHTML = '';
+      elLog.appendChild(frag);
+    } else {
+      elLog.innerHTML = '<div class="empty">还没有交易</div>';
+    }
+  }
+
+  async function pullAccount(){
+    try{
+      const r = await fetch('/api/account', {cache:'no-store'});
+      acct = await r.json();
+      renderAccount();
+    }catch(e){}
+  }
+
+  async function tick(){
+    if (inFlight) return;
+    inFlight = true;
+    try{
+      const r = await fetch('/api/gold', {cache:'no-store'});
+      const d = await r.json();
+
+      elClock.textContent = d.bj || '--:--:--';
+      trading = !!d.trading;
+      elState.textContent = trading ? '盘中' : '休市';
+      elState.className = 'tag ' + (trading ? 'on' : 'off');
+      elEtfP.title = trading ? '' : 'ETF 为上一交易日收盘价';
+
+      if (d.gold){
+        lastGold = d.gold.p;
+        if (trading && elGoldP.textContent !== d.gold.p.toFixed(2)) flashEl(elGoldP);
+        elGoldP.textContent = d.gold.p.toFixed(2);
+        elGoldP.style.color = d.gold.pc >= 0 ? 'var(--up)' : 'var(--dn)';
+        elGoldSub.textContent = (d.gold.pc>=0?'+':'') + d.gold.pc.toFixed(2) + '%  ' + (d.gold.t||'');
+      }
+      if (d.etf){
+        lastPrice = d.etf.p;
+        if (trading && elEtfP.textContent !== d.etf.p.toFixed(3)) flashEl(elEtfP);
+        elEtfP.textContent = d.etf.p.toFixed(3);
+        elEtfP.style.color = d.etf.pc >= 0 ? 'var(--up)' : 'var(--dn)';
+        // 休市时这是上一交易日的收盘涨幅，必须标出来，否则会被当成今天的行情
+        elEtfSub.textContent = (trading ? '' : '昨收 ')
+                             + (d.etf.pc>=0?'+':'') + d.etf.pc.toFixed(2) + '%  '
+                             + (d.etf.t||'');
+      }
+
+      renderAccount();
+    }catch(e){
+      elState.textContent = '连接失败';
+      elState.className = 'tag off';
+    }finally{
+      inFlight = false;
+    }
+  }
+
+  async function trade(action){
+    if (busy) return;
+    if (!lastPrice){ toast('没有有效价格'); return; }
+    busy = true;
+    try{
+      const r = await fetch('/api/trade', {
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({action:action, price:lastPrice, dev:lastDev, gold:lastGold})
+      });
+      const d = await r.json();
+      toast(d.msg || (d.ok ? '已成交' : '失败'));
+      await pullAccount();
+    }catch(e){
+      toast('网络错误');
+    }finally{
+      busy = false;
+      renderAccount();
+    }
+  }
+
+
+
+  // ================= 走势图（金价 vs ETF，归一化涨跌%） =================
+  const cvs = $('chart');
+  const cctx = cvs.getContext('2d');
+  const elLg=$('lg'), elLe=$('le'), elLgap=$('lgap');
+  const elGoldPx=$('lgoldPx'), elEtfPx=$('letfPx');
+  let chartData = null;
+
+  function flashEl(el){
+    if (el && el.animate){
+      el.animate([{transform:'scale(1.08)'},{transform:'scale(1)'}],
+                 {duration:220, easing:'ease-out'});
+    }
+  }
+
+  // A股时间轴：9:30-11:30 -> 0~120，13:00-15:00 -> 120~240
+  function t2x(t){
+    const a = t.split(':');
+    const mins = (+a[0])*60 + (+a[1]);
+    if (mins <= 690) return mins - 570;
+    if (mins >= 780) return 120 + (mins - 780);
+    return -1;
+  }
+
+  function drawChart(cd){
+    const W = cvs.clientWidth, H = cvs.clientHeight;
+    if (!W || !H) return;
+    const dpr = window.devicePixelRatio || 1;
+    cvs.width = Math.round(W*dpr); cvs.height = Math.round(H*dpr);
+    cctx.setTransform(dpr,0,0,dpr,0,0);
+    cctx.clearRect(0,0,W,H);
+
+    const gp = (cd.gold && cd.gold.pts) || [];
+    const ep = (cd.etf && cd.etf.pts) || [];
+    const gPrev = (cd.gold && cd.gold.prev) || 0;
+    const ePrev = (cd.etf && cd.etf.prev) || 0;
+    const hasEtf = ep.length >= 2 && ePrev > 0;
+
+    const padL=8, padR=52, padT=10, padB=16;
+    const cw=W-padL-padR, chh=H-padT-padB;
+
+    // ---------- 情况一：开盘前/无 ETF 数据 → 只画金价（滚动窗口）----------
+    if (!hasEtf){
+      if (gp.length < 2 || !gPrev){
+        cctx.fillStyle='#4a5464'; cctx.font='12px "Microsoft YaHei"';
+        cctx.textAlign='center'; cctx.textBaseline='middle';
+        cctx.fillText('等待数据…', W/2, H/2);
+        return;
+      }
+      const win = gp.slice(-120);              // 最近约 2 小时
+      const vs = win.map(([t,p]) => [t, (p/gPrev-1)*100]);
+
+      let lo=Infinity, hi=-Infinity;
+      for (const [,v] of vs){ if(v<lo)lo=v; if(v>hi)hi=v; }
+      if (hi-lo < 0.15){ const mid=(hi+lo)/2; lo=mid-0.075; hi=mid+0.075; }
+      const pv=(hi-lo)*0.16; lo-=pv; hi+=pv;
+
+      const X = i => padL + (i/(vs.length-1))*cw;
+      const Y = v => padT + (1-(v-lo)/(hi-lo))*chh;
+
+      cctx.strokeStyle='rgba(30,36,48,.9)'; cctx.lineWidth=1;
+      cctx.font='10px Consolas,monospace'; cctx.fillStyle='#5a6472';
+      cctx.textAlign='left'; cctx.textBaseline='middle';
+      for (let k=0;k<=3;k++){
+        const v=hi-(hi-lo)*k/3, y=Y(v);
+        cctx.beginPath(); cctx.moveTo(padL,y); cctx.lineTo(padL+cw,y); cctx.stroke();
+        cctx.fillText(v.toFixed(2)+'%', padL+cw+5, y);
+      }
+      cctx.textAlign='center'; cctx.textBaseline='top';
+      for (let k=0;k<=3;k++){
+        const idx = Math.round((vs.length-1)*k/3), x=X(idx);
+        cctx.beginPath(); cctx.moveTo(x,padT); cctx.lineTo(x,padT+chh); cctx.stroke();
+        cctx.fillText(vs[idx][0], x, H-padB+2);
+      }
+      if (lo < 0 && hi > 0){
+        cctx.strokeStyle='rgba(120,132,150,.5)';
+        cctx.beginPath(); cctx.moveTo(padL,Y(0)); cctx.lineTo(padL+cw,Y(0)); cctx.stroke();
+      }
+
+      cctx.beginPath();
+      vs.forEach(([,v],i)=>{ const x=X(i),y=Y(v); i?cctx.lineTo(x,y):cctx.moveTo(x,y); });
+      cctx.strokeStyle='#f5a623'; cctx.lineWidth=1.6; cctx.lineJoin='round'; cctx.stroke();
+
+      const lastV = vs[vs.length-1][1];
+      cctx.beginPath(); cctx.arc(X(vs.length-1), Y(lastV), 2.8, 0, Math.PI*2);
+      cctx.fillStyle='#f5a623'; cctx.fill();
+
+      elLg.textContent = (lastV>=0?'+':'') + lastV.toFixed(2) + '%';
+      elLe.textContent = '待开盘';
+      elLgap.textContent = '--';
+      elLgap.style.color = '#5ac8fa';
+      elGoldPx.textContent = gp[gp.length-1][1].toFixed(2);
+      elEtfPx.textContent = '--';
+      return;
+    }
+
+    // ---------- 情况二：开盘后 → 两条线对齐 A股时间轴 ----------
+    const gs=[], es=[];
+    for (const [t,p] of gp){ const x=t2x(t); if (x>=0 && x<=240) gs.push([x,(p/gPrev-1)*100]); }
+    for (const [t,p] of ep){ const x=t2x(t); if (x>=0 && x<=240) es.push([x,(p/ePrev-1)*100]); }
+
+    let lo=Infinity, hi=-Infinity;
+    for (const arr of [gs,es]) for (const [,v] of arr){ if(v<lo)lo=v; if(v>hi)hi=v; }
+    if (hi-lo < 0.2){ const mid=(hi+lo)/2; lo=mid-0.1; hi=mid+0.1; }
+    const pv=(hi-lo)*0.15; lo-=pv; hi+=pv;
+
+    const X = m => padL + (Math.max(0,Math.min(240,m))/240)*cw;
+    const Y = v => padT + (1-(v-lo)/(hi-lo))*chh;
+
+    cctx.strokeStyle='rgba(30,36,48,.9)'; cctx.lineWidth=1;
+    cctx.font='10px Consolas,monospace'; cctx.fillStyle='#5a6472';
+    cctx.textAlign='left'; cctx.textBaseline='middle';
+    for (let k=0;k<=3;k++){
+      const v = hi-(hi-lo)*k/3, y=Y(v);
+      cctx.beginPath(); cctx.moveTo(padL,y); cctx.lineTo(padL+cw,y); cctx.stroke();
+      cctx.fillText(v.toFixed(2)+'%', padL+cw+5, y);
+    }
+    cctx.textAlign='center'; cctx.textBaseline='top';
+    for (const m of [0,60,120,180,240]){
+      const x=X(m);
+      const tot = 570 + (m<=120 ? m : 210 + (m-120));   // 午休1.5小时
+      const hh = String(Math.floor(tot/60)).padStart(2,'0');
+      const mm = String(tot%60).padStart(2,'0');
+      cctx.beginPath(); cctx.moveTo(x,padT); cctx.lineTo(x,padT+chh); cctx.stroke();
+      cctx.fillText(hh+':'+mm, x, H-padB+2);
+    }
+    cctx.strokeStyle='rgba(120,132,150,.5)';
+    cctx.beginPath(); cctx.moveTo(padL,Y(0)); cctx.lineTo(padL+cw,Y(0)); cctx.stroke();
+
+    const drawLine=(arr,color,w)=>{
+      if (arr.length<2) return;
+      cctx.beginPath();
+      arr.forEach(([m,v],i)=>{ const x=X(m),y=Y(v); i?cctx.lineTo(x,y):cctx.moveTo(x,y); });
+      cctx.strokeStyle=color; cctx.lineWidth=w; cctx.lineJoin='round'; cctx.stroke();
+    };
+    // ---- 两条线之间填充 = 溢价差区域 ----
+    // 用并集时间点对齐两条线（各自前值填充），保证填充不错位
+    (function fillGap(){
+      const gM = new Map(gs), eM = new Map(es);
+      const xs = Array.from(new Set([...gs.map(p=>p[0]), ...es.map(p=>p[0])])).sort((a,b)=>a-b);
+      let lg=null, le=null;
+      const aligned=[];
+      for (const x of xs){
+        if (gM.has(x)) lg=gM.get(x);
+        if (eM.has(x)) le=eM.get(x);
+        if (lg!==null && le!==null) aligned.push([x,lg,le]);
+      }
+      if (aligned.length < 2) return;
+
+      // 用最近 1/4 段的平均背离判断整体颜色
+      const tail = aligned.slice(Math.max(0, aligned.length - Math.round(aligned.length/4)));
+      const avgGap = tail.reduce((s,p)=> s + (p[2]-p[1]), 0) / tail.length;
+      const c = avgGap >= 0 ? 'rgba(255,77,79,.20)' : 'rgba(90,200,250,.20)';
+
+      cctx.beginPath();
+      aligned.forEach(([x,gv],i)=>{ const px=X(x),py=Y(gv); i?cctx.lineTo(px,py):cctx.moveTo(px,py); });
+      for (let i=aligned.length-1;i>=0;i--){
+        const [x,,ev]=aligned[i];
+        cctx.lineTo(X(x), Y(ev));
+      }
+      cctx.closePath();
+      cctx.fillStyle = c;
+      cctx.fill();
+
+      // 右端标出当前差距
+      const [lx,gv,ev] = aligned[aligned.length-1];
+      const px = X(lx);
+      const y1 = Y(gv), y2 = Y(ev);
+      cctx.strokeStyle = 'rgba(160,175,195,.55)';
+      cctx.setLineDash([2,3]);
+      cctx.beginPath(); cctx.moveTo(px, y1); cctx.lineTo(px, y2); cctx.stroke();
+      cctx.setLineDash([]);
+      const gapNow = ev - gv;
+      if (Math.abs(gapNow) >= 0.05){
+        cctx.fillStyle = gapNow>=0 ? '#ff7875' : '#5ac8fa';
+        cctx.font = '10px Consolas,monospace';
+        cctx.textAlign = 'left';
+        cctx.textBaseline = 'middle';
+        cctx.fillText((gapNow>=0?'+':'') + gapNow.toFixed(2) + '%', px + 4, (y1+y2)/2);
+      }
+    })();
+
+    drawLine(gs,'#f5a623',1.5);
+    drawLine(es,'#e6edf3',1.5);
+
+    for (const [arr,color] of [[gs,'#f5a623'],[es,'#e6edf3']]){
+      if (!arr.length) continue;
+      const [m,v]=arr[arr.length-1];
+      cctx.beginPath(); cctx.arc(X(m),Y(v),2.6,0,Math.PI*2);
+      cctx.fillStyle=color; cctx.fill();
+    }
+
+    const gv = gs.length? gs[gs.length-1][1] : 0;
+    const ev = es.length? es[es.length-1][1] : 0;
+    elLg.textContent = (gv>=0?'+':'') + gv.toFixed(2) + '%';
+    elLe.textContent = (ev>=0?'+':'') + ev.toFixed(2) + '%';
+    const gap = ev - gv;
+    elLgap.textContent = (gap>=0?'+':'') + gap.toFixed(2) + '%';
+    elLgap.style.color = gap >= 0.15 ? 'var(--up)' : (gap <= -0.15 ? 'var(--dn)' : '#5ac8fa');
+    if (gp.length) elGoldPx.textContent = gp[gp.length-1][1].toFixed(2);
+    if (ep.length) elEtfPx.textContent = ep[ep.length-1][1].toFixed(3);
+  }
+
+  async function tickChart(){
+    try{
+      const r = await fetch('/api/chart', {cache:'no-store'});
+      chartData = await r.json();
+      drawChart(chartData);
+    }catch(e){}
+  }
+
+  window.addEventListener('resize', ()=>{ if (chartData) drawChart(chartData); });
+
+
+  // ================= 信号监控（固化引擎，前端只负责显示） =================
+  const elSigChg=$('sigChg'), elSigCmx=$('sigCmx'), elSigNeed=$('sigNeed');
+  const elSigFill=$('sigFill'), elSigMark=$('sigMark');
+  const elSigPos=$('sigPos'), elSigHist=$('sigHist'), elSigAcc=$('sigAcc');
+  let sigTimer=null;
+
+  function renderSignal(d){
+    const z = (d.z===null||d.z===undefined) ? null : d.z;
+
+    // 大字：z 值
+    if (z===null){
+      elSigChg.style.color = 'var(--dim)';
+      if (d.trading === false){
+        elSigChg.textContent = '休市';
+        elSigChg.style.fontSize = '20px';
+      } else if (!d.ready){
+        elSigChg.textContent = '预热 ' + (d.warm||0) + 's';
+        elSigChg.style.fontSize = '17px';
+      } else {
+        elSigChg.textContent = '--';
+        elSigChg.style.fontSize = '26px';
+      }
+    } else {
+      elSigChg.style.fontSize = '26px';
+      elSigChg.textContent = (z>=0?'+':'') + z.toFixed(2) + 'σ';
+      elSigChg.style.color = z <= -d.k_entry ? 'var(--up)'
+                          : (z <= -1 ? '#8fc7e8' : 'var(--dim)');
+    }
+
+    // 价差绝对值
+    elSigCmx.textContent = (d.spread===null||d.spread===undefined)
+      ? '--' : ((d.spread>=0?'+':'') + d.spread.toFixed(3) + '%');
+
+    // 右侧：阈值 + 数据状态
+    elSigNeed.innerHTML = (d.window||30) + '秒窗口 · 入场 -' + d.k_entry.toFixed(1)
+      + 'σ / 出场 -' + d.k_exit.toFixed(1) + 'σ'
+      + '　σ=' + (d.sd||0).toFixed(3) + '%'
+      + '<br><span style="color:#ffd666">成本 ' + (d.cost||0).toFixed(3)
+      + '%（市价单）</span>'
+      + (d.health==='ok' ? '' : '　<span style="color:#ff7875">数据延迟</span>');
+
+    // 进度条：z=0 → 0%，z=-k_entry → 100%
+    const pct = z===null ? 0 : Math.max(0, Math.min(100, (-z) / d.k_entry * 100));
+    elSigFill.style.width = pct + '%';
+    elSigFill.className = 'sig-fill' + (pct>=100 ? ' hot' : '');
+    elSigMark.style.left = '99%';
+
+    // 持仓
+    if (d.pos){
+      elSigPos.style.display='flex';
+      elSigPos.className='sig-pos on';
+      const pnl = d.pos.now;
+      elSigPos.innerHTML =
+        '<span>买入 ' + d.pos.entry.toFixed(3) + '</span>' +
+        '<span>现价 ' + (d.etf? d.etf.toFixed(3):'--') + '</span>' +
+        '<span style="color:' + (pnl>=0?'var(--up)':'var(--dn)') + '">' +
+          (pnl>=0?'+':'') + pnl.toFixed(3) + '%</span>' +
+        '<span>z ' + (d.pos.z0!==null&&d.pos.z0!==undefined? d.pos.z0.toFixed(2):'--')
+          + '→' + (z!==null? z.toFixed(2):'--') + '</span>' +
+        '<span style="color:#ffd666">剩 ' + d.pos.left + 's</span>';
+    } else {
+      elSigPos.style.display='none';
+    }
+
+    // 底部偏离条（与上方 z 值同一套口径，不再用旧的 ratio 偏离）
+    if (elDev){
+      if (d.trading === false){
+        elDev.textContent = '--';
+        elDev.style.color = 'var(--dim)';
+        elDevMsg.textContent = '休市 · 不下单';
+        elNeedle.style.left = '50%';
+        elNeedle.className = 'needle';
+      } else if (z === null){
+        elDev.textContent = '预热';
+        elDev.style.color = 'var(--dim)';
+        elDevMsg.textContent = '正在积累 σ 样本（开盘后 5 分钟）';
+        elNeedle.style.left = '50%';
+      } else {
+        elDev.textContent = (z>=0?'+':'') + z.toFixed(2) + 'σ';
+        // 指针：+2σ 最右，-2σ 最左
+        const pos = Math.max(2, Math.min(98, 50 - (z / d.k_entry) * 50));
+        elNeedle.style.left = pos + '%';
+        elNeedle.className = 'needle'
+          + (z <= -d.k_entry ? ' cold' : (z >= d.k_entry ? ' hot' : ''));
+        if (z <= -d.k_entry){
+          elDev.style.color = 'var(--up)';
+          elDevMsg.textContent = '价差张开 ' + Math.abs(z).toFixed(1) + 'σ · 自动买入';
+        } else if (z >= d.k_entry){
+          elDev.style.color = 'var(--up)';
+          elDevMsg.textContent = 'ETF 偏贵 ' + z.toFixed(1) + 'σ · 不追';
+        } else {
+          elDev.style.color = 'var(--dim)';
+          elDevMsg.textContent = '未达阈值 · 观望';
+        }
+      }
+    }
+
+    // 累计战绩
+    if (d.base){
+      const eq = d.equity;
+      const pnl = eq - d.base;
+      const wr = d.total ? (d.wins / d.total * 100).toFixed(0) : '0';
+      const c = pnl >= 0 ? 'var(--up)' : 'var(--dn)';
+      elSigAcc.innerHTML =
+        '虚拟盘 ' + d.base.toFixed(0) + ' → <b style="color:' + c + '">'
+        + eq.toFixed(2) + '</b>'
+        + '  (' + (pnl >= 0 ? '+' : '') + pnl.toFixed(2) + ')'
+        + '   共 ' + d.total + ' 笔  胜率 ' + wr + '%';
+    }
+
+    // 历史：z0→z1 / alpha / beta / net
+    if (d.hist && d.hist.length){
+      let h='';
+      for (const r of d.hist.slice(0,6)){
+        const c = r.net>=0 ? 'var(--up)' : 'var(--dn)';
+        const ac = r.alpha>=0 ? 'var(--up)' : 'var(--dn)';
+        const bc = r.beta>=0 ? 'var(--up)' : 'var(--dn)';
+        h += '<div class="h">'
+          +  '<span>' + r.t0 + '</span>'
+          +  '<span>' + (r.z0!==null? r.z0.toFixed(1):'--') + '→'
+             + (r.z1!==null? r.z1.toFixed(1):'--') + 'σ</span>'
+          +  '<span style="color:' + ac + '">α' + (r.alpha>=0?'+':'') + r.alpha.toFixed(3) + '%</span>'
+          +  '<span style="color:' + bc + '">β' + (r.beta>=0?'+':'') + r.beta.toFixed(3) + '%</span>'
+          +  '<span style="color:' + c + '">净' + (r.net>=0?'+':'') + r.net.toFixed(3) + '%</span>'
+          +  '<span style="color:#4a5464">' + (r.why||'') + '</span>'
+          +  '</div>';
+      }
+      elSigHist.innerHTML = h;
+    } else {
+      elSigHist.innerHTML = '<div class="h" style="color:#3d4757">'
+        + (d.pos ? '持仓中，等价差收敛…' : '等价差张开到 -2σ') + '</div>';
+    }
+  }
+
+  async function tickSignal(){
+    try{
+      const r = await fetch('/api/signal', {cache:'no-store'});
+      const d = await r.json();
+      renderSignal(d);
+    }catch(e){}
+    clearTimeout(sigTimer);
+    sigTimer = setTimeout(tickSignal, 1000);
+  }
+  tickSignal();
+
+  // ================= 日级趋势（独立引擎，持 3 天，抓 1% 级别） =================
+  const elDVal=$('dVal'), elDNeed=$('dNeed'), elDFill=$('dFill');
+  const elDAcc=$('dAcc'), elDList=$('dList');
+  let dTimer=null;
+
+  function renderDaily(d){
+    const z = (d.z===null||d.z===undefined) ? null : d.z;
+    if (z===null){
+      elDVal.textContent='--';
+      elDVal.style.color='var(--dim)';
+    } else {
+      elDVal.textContent=(z>=0?'+':'')+z.toFixed(2)+'σ';
+      elDVal.style.color = z<=d.k ? 'var(--up)' : (z<=-1 ? '#8ba4d9' : 'var(--dim)');
+    }
+    elDNeed.innerHTML = '阈值 ' + d.k.toFixed(1) + 'σ · 持 ' + d.hold_days + ' 天<br>'
+                      + (d.last_calc ? '上次 ' + d.last_calc.slice(5) : '14:50 自动计算');
+
+    const pct = (z===null) ? 0 : Math.max(0, Math.min(100, (-z)/(-d.k)*100));
+    elDFill.style.width = pct + '%';
+    elDFill.className = 'daily-fill' + (pct>=100 ? ' hot' : '');
+
+    const pnl = d.equity - d.base;
+    const wr = d.total ? (d.wins/d.total*100).toFixed(0) : '0';
+    const c = pnl>=0 ? 'var(--up)' : 'var(--dn)';
+    elDAcc.innerHTML = '虚拟盘 ' + d.base.toFixed(0) + ' → <b style="color:'+c+'">'
+      + d.equity.toFixed(2) + '</b>   共 ' + d.total + ' 笔  胜率 ' + wr + '%';
+
+    let h='';
+    if (d.pos){
+      h += '<div class="h" style="color:#8ba4d9">持仓 ' + d.pos.entryDate
+         + ' 买入 ' + d.pos.entry.toFixed(3)
+         + (d.pos.now!==undefined ? '  现 ' + ((d.pos.now>=0?'+':'')+d.pos.now.toFixed(2)+'%') : '')
+         + '</div>';
+    }
+    if (d.pending && d.pending.length){
+      h += '<div class="h" style="color:#ffd666">待执行信号 ' + d.pending[0].date
+         + '  z=' + d.pending[0].z + '</div>';
+    }
+    for (const r of (d.hist||[]).slice(0,5)){
+      const cc = r.net>=0 ? 'var(--up)' : 'var(--dn)';
+      h += '<div class="h"><span>' + r.entryDate + '→' + r.exitDate + '</span>'
+         + '<span>' + r.held + '天</span>'
+         + '<span style="color:' + (r.alpha>=0?'var(--up)':'var(--dn)') + '">α'
+         + (r.alpha>=0?'+':'') + r.alpha.toFixed(2) + '%</span>'
+         + '<span style="color:' + (r.beta>=0?'var(--up)':'var(--dn)') + '">β'
+         + (r.beta>=0?'+':'') + r.beta.toFixed(2) + '%</span>'
+         + '<span style="color:' + cc + '">净' + (r.net>=0?'+':'') + r.net.toFixed(2) + '%</span></div>';
+    }
+    if (!h) h = '<div class="h" style="color:#3d4757">无信号 · 等价差张开到 ' + d.k.toFixed(1) + 'σ</div>';
+    elDList.innerHTML = h;
+  }
+
+  async function tickDaily(){
+    try{
+      const r = await fetch('/api/daily', {cache:'no-store'});
+      renderDaily(await r.json());
+    }catch(e){}
+    clearTimeout(dTimer);
+    dTimer = setTimeout(tickDaily, 5000);
+  }
+  tickDaily();
+
+  // ---------------- 调度：固定每秒刷新 ----------------
+  const TICK_MS = 1000;      // 价格：每秒
+  const CHART_MS = 10000;    // 分时：数据每分钟才出新点，10 秒足够
+
+  let tickTimer = null;
+  let chartTimer = null;
+
+  async function runTick(){
+    await tick();
+    clearTimeout(tickTimer);
+    tickTimer = setTimeout(runTick, TICK_MS);
+  }
+
+  async function runChart(){
+    await tickChart();
+    clearTimeout(chartTimer);
+    chartTimer = setTimeout(runChart, CHART_MS);
+  }
+
+  pullAccount();
+  runTick();
+  runChart();
+})();
+</script>
+</body>
+</html>
