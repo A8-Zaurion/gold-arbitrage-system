@@ -74,8 +74,8 @@
   }
   .sig-pos.on{background:#132a1f;border-color:#1e5c3a}
   .sig-hist .h span:nth-child(1){width:56px}
-  .sig-hist{margin-top:6px;font-size:11px;font-family:Consolas,monospace;color:var(--dim);
-            max-height:76px;overflow-y:auto}
+  .sig-hist{margin-top:5px;font-size:10px;font-family:Consolas,monospace;color:var(--dim);
+            max-height:88px;overflow-y:auto}
   .sig-hist .h{display:flex;gap:10px;padding:1px 0}
   .sig-dot{width:7px;height:7px;border-radius:50%;display:inline-block}
   .auto-bar{
@@ -118,6 +118,14 @@
   .daily-list{margin-top:5px;font-size:11px;font-family:Consolas,monospace;color:var(--dim);
               max-height:60px;overflow-y:auto}
   .daily-list .h{display:flex;gap:9px;padding:1px 0}
+  .grid4{
+    display:grid; grid-template-columns:repeat(4,1fr);
+    gap:8px; padding:8px 22px 6px; flex-shrink:0;
+  }
+  .grid4 .cell{padding:7px 10px}
+  .grid4 .num{font-size:17px}
+  .grid4 .lab{font-size:10px}
+  .grid4 .sub{font-size:10px}
   .grid2{display:flex;gap:16px;padding:10px 22px 4px;flex-shrink:0}
   .cell{flex:1;background:var(--panel);border:1px solid var(--line);
         border-radius:10px;padding:11px 16px}
@@ -196,7 +204,8 @@
     border-bottom:1px solid rgba(30,36,48,.6);
     letter-spacing:.2px;
   }
-  .logwrap{flex:1;min-height:0;display:flex;flex-direction:column;
+  .logwrap{display:none !important}
+  .logwrap_real{flex:1;min-height:0;display:flex;flex-direction:column;
            padding:6px 22px 12px}
   .loghead{font-size:12px;color:var(--dim);padding:4px 0 6px;letter-spacing:.5px}
   .log{flex:1;overflow-y:auto;background:var(--panel);
@@ -245,7 +254,7 @@
 
 <div class="sig">
   <div class="sig-top">
-    <span class="sig-lab">价差 z 值</span>
+    <span class="sig-lab">价差 z 值</span><span class="daily-tag" style="background:#3a2a10;color:#ffd666;border-color:#5c4318">市价单口径</span>
     <span class="sig-val" id="sigChg">--</span>
     <span class="sig-lab" id="sigCmx">--</span>
     <span class="sig-need" id="sigNeed">入场 -2.0σ</span>
@@ -271,49 +280,26 @@
   <div class="daily-list" id="dList"></div>
 </div>
 
-<div class="grid2">
+<div class="grid4">
   <div class="cell">
     <div class="lab">COMEX 黄金</div>
     <div class="num" id="goldP">--</div>
     <div class="sub" id="goldSub">--</div>
   </div>
   <div class="cell">
-    <div class="lab">518880 黄金ETF</div>
+    <div class="lab">518880 ETF</div>
     <div class="num" id="etfP">--</div>
     <div class="sub" id="etfSub">--</div>
   </div>
-</div>
-
-<div class="devwrap">
-  <div class="devhead">
-    <span class="devval" id="dev">--</span>
-    <span class="devmsg" id="devMsg">等待数据…</span>
-  </div>
-  <div class="bar">
-    <div class="mid"></div>
-    <div class="th l"></div>
-    <div class="th r"></div>
-    <div class="needle" id="needle" style="left:50%"></div>
-  </div>
-</div>
-
-<div class="money">
-  <div class="mcell">
+  <div class="cell">
     <div class="lab">总资产</div>
-    <div class="mnum" id="total">10,000.00</div>
+    <div class="num" id="total">10,000.00</div>
     <div class="sub" id="pnl">+0.00 (+0.00%)</div>
   </div>
-  <div class="mcell">
-    <div class="lab">现金</div>
-    <div class="mnum" id="cash">10,000.00</div>
+  <div class="cell">
+    <div class="lab">现金 / 持仓</div>
+    <div class="num" id="cash">10,000.00</div>
     <div class="sub" id="hold">持仓 0 份 · 市值 0.00</div>
-  </div>
-</div>
-
-<div class="acts">
-  <div class="auto-bar" id="autoBar">
-    <span class="auto-dot" id="autoDot"></span>
-    <span id="autoTxt">引擎托管中 · 自动买卖</span>
   </div>
 </div>
 
@@ -760,10 +746,12 @@
       ? '--' : ((d.spread>=0?'+':'') + d.spread.toFixed(3) + '%');
 
     // 右侧：阈值 + 数据状态
-    elSigNeed.textContent = (d.window||30) + '秒窗口 · 入场 -' + d.k_entry.toFixed(1)
-                          + 'σ / 出场 -' + d.k_exit.toFixed(1) + 'σ'
-                          + '   σ=' + (d.sd||0).toFixed(3) + '%'
-                          + (d.health==='ok' ? '' : '   数据延迟');
+    elSigNeed.innerHTML = (d.window||30) + '秒窗口 · 入场 -' + d.k_entry.toFixed(1)
+      + 'σ / 出场 -' + d.k_exit.toFixed(1) + 'σ'
+      + '　σ=' + (d.sd||0).toFixed(3) + '%'
+      + '<br><span style="color:#ffd666">成本 ' + (d.cost||0).toFixed(3)
+      + '%（市价单）</span>'
+      + (d.health==='ok' ? '' : '　<span style="color:#ff7875">数据延迟</span>');
 
     // 进度条：z=0 → 0%，z=-k_entry → 100%
     const pct = z===null ? 0 : Math.max(0, Math.min(100, (-z) / d.k_entry * 100));
@@ -837,7 +825,7 @@
     // 历史：z0→z1 / alpha / beta / net
     if (d.hist && d.hist.length){
       let h='';
-      for (const r of d.hist.slice(0,8)){
+      for (const r of d.hist.slice(0,6)){
         const c = r.net>=0 ? 'var(--up)' : 'var(--dn)';
         const ac = r.alpha>=0 ? 'var(--up)' : 'var(--dn)';
         const bc = r.beta>=0 ? 'var(--up)' : 'var(--dn)';
