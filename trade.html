@@ -76,6 +76,7 @@
     display:flex;gap:14px;align-items:center;
   }
   .sig-pos.on{background:#132a1f;border-color:#1e5c3a}
+  .sig-pos.wait{background:#2a2410;border-color:#5c4a1e}
   .sig-hist .h span:nth-child(1){width:56px}
   .sig-hist{margin-top:6px;font-size:11px;font-family:Consolas,monospace;color:var(--dim);
             height:94px;overflow:hidden}   /* 固定 5 行高度（5×17 + 余量）：只放 5 条，永不滚动 */
@@ -795,6 +796,16 @@
         '<span>z ' + (d.pos.z0!==null&&d.pos.z0!==undefined? d.pos.z0.toFixed(2):'--')
           + '→' + (z!==null? z.toFixed(2):'--') + '</span>' +
         '<span style="color:#ffd666">剩 ' + d.pos.left + 's</span>';
+    } else if (d.order){
+      // 限价单挂出去等成交（价格没来就 6 秒后撤单）
+      elSigPos.style.display='flex';
+      elSigPos.className='sig-pos wait';
+      const isBuy = d.order.side === 'buy';
+      elSigPos.innerHTML =
+        '<span style="color:#ffd666">挂单' + (isBuy?'买':'卖') + ' ' + d.order.px.toFixed(3) + '</span>' +
+        '<span>现价 ' + (d.etf? d.etf.toFixed(3):'--') + '</span>' +
+        '<span>' + (isBuy?'等跌到挂单价':'等涨到挂单价') + '</span>' +
+        '<span style="color:#7d8590">最长 ' + (d.wait||6) + 's 撤单</span>';
     } else {
       elSigPos.style.display='none';
     }
@@ -842,7 +853,11 @@
         '虚拟盘 ' + d.base.toFixed(0) + ' → <b style="color:' + c + '">'
         + eq.toFixed(2) + '</b>'
         + '  (' + (pnl >= 0 ? '+' : '') + pnl.toFixed(2) + ')'
-        + '   共 ' + d.total + ' 笔  胜率 ' + wr + '%';
+        + '   共 ' + d.total + ' 笔  胜率 ' + wr + '%'
+        + '   <span style="color:#5a6472">限价单 ' + d.orders + ' 挂 / '
+        + d.fills + ' 成'
+        + (d.fill_rate === null || d.fill_rate === undefined ? '' : ' ' + d.fill_rate + '%')
+        + '</span>';
       // 笔数/胜率一变就闪一下，确认这块是活的
       const key = d.total + '/' + d.wins + '/' + eq.toFixed(2);
       if (lastStatKey !== null && lastStatKey !== key) flashEl(elSigAcc);

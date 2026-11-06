@@ -779,13 +779,14 @@ SIG_KEEP = 1800        # tick 保留时长（秒）
 SIG_SD_WIN = 1200      # σ 估计窗口（秒）
 SIG_MIN_SD_N = 60      # 至少这么多价差点才敢交易
 SIG_WARMUP = 120       # 启动预热（秒），σ 60个点即够，2分钟保守值
-# ---- 成本假设（按左总要求：市价单实盘口径）----
-# 市价单 = 主动吃对手价，稳定付 1 个价格档位的滑点
-#   ETF 档位 0.001 元 / 8.25 元 = 0.0121% 单边 -> 0.024% 双边
+# ---- 成本假设（左总 2026-11-06 14:46 决定：改限价单口径）----
+# 限价单 = 挂在自己认的价位等市场来成交，不吃滑点
 #   佣金 万0.5 = 0.005% 单边 -> 0.010% 双边
-#   合计 0.034%
-# 实测参考（21 笔）：1 档滑点净 -0.0103%/笔；若改限价单(1/4档)则 +0.0077%/笔
-COST_ROUND = 0.034     # 秒级双边成本：万0.5佣金 0.010% + 1档滑点 0.024%
+# 代价：可能等不到（价格跑掉），等不到就撤单放弃这一次信号
+#   这是要实测的核心指标：挂单成交率
+COST_LIMIT = 0.010     # 限价成交：只有佣金
+COST_ROUND = 0.034     # 市价强平：佣金 0.010% + 1档滑点 0.024%（只在限价卖不掉时兜底用）
+SIG_LIMIT_WAIT = 6     # 限价单最多挂几秒，超过就撤（买单放弃 / 卖单市价强平）
 DAILY_COST = 0.010     # 日级双边成本：万0.5佣金（持3天，集合竞价挂限价单）
 
 _sig_lock = threading.Lock()
@@ -803,6 +804,9 @@ _sig = {
     "base": 10000.0,
     "wins": 0,
     "total": 0,
+    "order": None,       # 挂单中：{side,px,t0,z0,...}，价格触及才成交
+    "orders": 0,         # 累计挂单数（测成交率用）
+    "fills": 0,          # 累计成交数
     "spread": None,
     "mu": 0.0,
     "sd": 0.0,
@@ -869,10 +873,11 @@ def _sig_restore():
         if not recs:
             return 0
         recs.reverse()                       # 最新在前
-        # 按当前费率重算净收益（费率可能已调整，历史记录存的是毛收益）
+        # 用每笔自己的成本口径重算净收益（限价 0.010 / 强平 0.034）
         for r in recs:
             if r.get("gross") is not None:
-                r["net"] = round(r["gross"] - COST_ROUND, 4)
+                c = r.get("cost", COST_ROUND)
+                r["net"] = round(r["gross"] - c, 4)
         cum = 1.0
         for r in recs:
             cum *= (1 + r.get("net", 0) / 100.0)
@@ -888,8 +893,11 @@ def _sig_restore():
         return 0
 
 
-def _sig_close(p, etf, cmx, z, now, why):
-    """平仓记账：拆出 alpha(价差钱) / beta(趋势钱)"""
+def _sig_close(p, etf, cmx, z, now, why, cost=COST_LIMIT):
+    """平仓记账：拆出 alpha(价差钱) / beta(趋势钱)
+    etf = 实际成交价（限价成交就是挂单价，强平就是当时市价）
+    cost = 这笔的实际成本口径（限价 0.010 / 市价强平 0.034）
+    """
     gross = (etf / p["entry"] - 1) * 100
     beta = ((cmx / p["cmx"] - 1) * 100) if p["cmx"] else 0.0
     rec = {
@@ -903,7 +911,8 @@ def _sig_close(p, etf, cmx, z, now, why):
         "gross": round(gross, 4),
         "alpha": round(gross - beta, 4),
         "beta": round(beta, 4),
-        "net": round(gross - COST_ROUND, 4),
+        "cost": cost,
+        "net": round(gross - cost, 4),
         "secs": round(now - p["t0"], 0),
         "why": why,
     }
@@ -929,9 +938,20 @@ def _sig_worker():
 
             with _sig_lock:
                 if _sig["day"] != today:
+                    # 换日：整盘归零，当天重新从 1 万本金算起（左总 2026-11-06 要求）
+                    if _sig["day"]:
+                        log("秒级引擎换日重置：%s -> %s（上一日 %d 笔已归档）"
+                            % (_sig["day"], today, _sig["total"]))
                     _sig["day"] = today
                     _sig["hist"] = []
                     _sig["pos"] = None
+                    _sig["order"] = None
+                    _sig["cum"] = 1.0
+                    _sig["base"] = 10000.0
+                    _sig["wins"] = 0
+                    _sig["total"] = 0
+                    _sig["orders"] = 0
+                    _sig["fills"] = 0
                 if not _sig["t_start"]:
                     _sig["t_start"] = now
 
@@ -954,6 +974,7 @@ def _sig_worker():
                     _sig["ready"] = False
                     _sig["z"] = None
                     _sig["spread"] = None
+                    _sig["order"] = None      # 休市撤掉所有挂单
 
                 # ---- 算当前价差（30 秒窗口）----
                 g0 = e0 = None
@@ -980,23 +1001,44 @@ def _sig_worker():
                             _sig["z"] = (spread - mu) / sd
                             _sig["ready"] = (now - _sig["t_start"] >= SIG_WARMUP)
 
-                    # ---- 持仓：看是否收敛 ----
-                    if _sig["pos"]:
+                    # ---- 挂单中：只有价格触及限价才算成交 ----
+                    od = _sig["order"]
+                    if od:
+                        hit = (etf <= od["px"]) if od["side"] == "buy" else (etf >= od["px"])
+                        if hit:
+                            _sig["order"] = None
+                            _sig["fills"] += 1
+                            if od["side"] == "buy":
+                                _sig["pos"] = {
+                                    "t0": now, "entry": od["px"], "cmx": cmx, "z0": od["z0"],
+                                    "start": datetime.datetime.fromtimestamp(od["t0"], CN).strftime("%H:%M:%S"),
+                                    "wait": round(now - od["t0"], 1),
+                                }
+                            else:
+                                _sig_close(od["pos"], od["px"], cmx, _sig["z"], now,
+                                           "限价成交", COST_LIMIT)
+                        elif now - od["t0"] >= SIG_LIMIT_WAIT:
+                            _sig["order"] = None
+                            if od["side"] == "sell":
+                                # 卖不掉才付滑点强平，兜底不留隔夜敞口
+                                _sig_close(od["pos"], etf, cmx, _sig["z"], now,
+                                           "限价未成交-市价强平", COST_ROUND)
+                            # 买单等不到 -> 撤单放弃这次信号，不计成交
+
+                    # ---- 持仓：该平了就挂限价卖单 ----
+                    if _sig["pos"] and not _sig["order"]:
                         p = _sig["pos"]
                         z = _sig["z"]
                         held = now - p["t0"]
-                        if z is not None and z >= -SIG_K_EXIT:
-                            _sig_close(p, etf, cmx, z, now, "收敛")
-                        elif held >= SIG_MAXHOLD:
-                            _sig_close(p, etf, cmx, z, now, "超时")
+                        if (z is not None and z >= -SIG_K_EXIT) or held >= SIG_MAXHOLD:
+                            _sig["order"] = {"side": "sell", "px": etf, "t0": now, "pos": p}
+                            _sig["orders"] += 1
 
-                    # ---- 空仓：看是否值得买 ----
-                    if (not _sig["pos"]) and _sig["ready"] and _sig["z"] is not None \
-                            and _sig["z"] <= -SIG_K_ENTRY:
-                        _sig["pos"] = {
-                            "t0": now, "entry": etf, "cmx": cmx, "z0": _sig["z"],
-                            "start": datetime.datetime.fromtimestamp(now, CN).strftime("%H:%M:%S"),
-                        }
+                    # ---- 空仓：信号触发就挂限价买单 ----
+                    if (not _sig["pos"]) and (not _sig["order"]) and _sig["ready"] \
+                            and _sig["z"] is not None and _sig["z"] <= -SIG_K_ENTRY:
+                        _sig["order"] = {"side": "buy", "px": etf, "t0": now, "z0": _sig["z"]}
+                        _sig["orders"] += 1
         except Exception as ex:
             with _sig_lock:
                 _sig["fail"] += 1
@@ -1263,6 +1305,10 @@ def build_signal():
         spread, mu, sd, z = _sig["spread"], _sig["mu"], _sig["sd"], _sig["z"]
         ready, t_start = _sig["ready"], _sig["t_start"]
         n_sd = len(_sig["spread_hist"])
+        order = dict(_sig["order"]) if _sig["order"] else None
+        if order and order.get("pos"):
+            order.pop("pos", None)      # 别把持仓对象塞给前端
+        n_orders, n_fills = _sig["orders"], _sig["fills"]
 
     comex = ticks[-1][1] if ticks else None
     etf = ticks[-1][2] if ticks else None
@@ -1307,6 +1353,13 @@ def build_signal():
         "base": base0,
         "wins": wins,
         "total": total,
+        "order": order,
+        "orders": n_orders,
+        "fills": n_fills,
+        "fill_rate": round(n_fills / n_orders * 100, 0) if n_orders else None,
+        "cost_limit": COST_LIMIT,
+        "cost_round": COST_ROUND,
+        "wait": SIG_LIMIT_WAIT,
     }
 
 
