@@ -33,7 +33,7 @@ If Not fso.FileExists(script) Then
 End If
 
 ' Already running? Just open the page.
-If IsAlive(url & "api/ping") Then
+If IsAlive(url & "api/gold") Then
     shell.Run url, 1, False
     WScript.Quit
 End If
@@ -45,7 +45,7 @@ shell.Run """" & py & """ """ & script & """", 0, False
 ok = False
 For i = 1 To 40
     WScript.Sleep 250
-    If IsAlive(url & "api/ping") Then
+    If IsAlive(url & "api/gold") Then
         ok = True
         Exit For
     End If

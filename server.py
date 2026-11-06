@@ -1,11 +1,21 @@
 # -*- coding: utf-8 -*-
 """
-美股盘前盘后看板 - 本地服务
-=================================
-后台线程定时抓取新浪行情, 前端通过 /api/quotes 每秒拉取。
-浏览器打开 http://127.0.0.1:8899/ 即可。
+黄金套利系统 - 本地服务（虚拟盘，不接券商、不碰真钱）
+=====================================================
+标的：518880 黄金ETF（华安黄金）  基准：COMEX 黄金（hf_GC）
+策略：秒级价差套利。30 秒窗口算 (ETF涨幅 − COMEX涨幅)，z ≤ −2.5σ 买入，
+      收敛到 −0.3σ 卖出，最长持 60 秒。吃对手价成交，不追市价。
 
-数据抓取逻辑复用同目录 monitor.py, 避免两套代码不同步。
+服务内容：
+  - /api/signal   价差 z 值 / 持仓 / 成交记录 / 战绩
+  - /api/gold     实时金价 + ETF 价 + 买卖盘口
+  - /api/chart    分时图（金价 vs ETF）
+  - /api/account  虚拟账本
+  - /            交易看板（trade.html）
+  - /gold        行情监控页（gold.html）
+
+用法：python server.py   然后浏览器打开 http://127.0.0.1:8899/
+本目录只有黄金。美股看板在 桌面/美股盘前盘后（另一个独立服务，端口 8898）。
 """
 
 import datetime
@@ -122,7 +132,7 @@ def log(msg):
 # 个股/ETF 走腾讯 usMinute
 _MINLINE_CACHE = {}
 _MINLINE_TTL = 20.0
-FUTURES = {"NQ", "ES", "YM", "CL", "GC", "SI", "HG"}
+FUTURES = {"GC"}          # 本服务只用 COMEX 黄金期货做基准
 
 
 def _strip_wrapper(text):
@@ -237,40 +247,8 @@ def fetch_minline(sym):
                "pts": pts, "avg": avgs}
 
     else:
-        url = ("https://web.ifzq.gtimg.cn/appstock/app/usMinute/query"
-               f"?_var=min_data_us{sym}&code=us{sym}")
-        raw = urllib.request.urlopen(
-            urllib.request.Request(url, headers=HEADERS), timeout=15
-        ).read().decode("utf-8", errors="replace")
-        obj = json.loads(_strip_wrapper(raw))
-        node = ((obj.get("data") or {}).get(f"us{sym}") or {}).get("data") or {}
-        rows = node.get("data") or []
-        if not rows:
-            raise ValueError("分时返回为空")
-
-        prev = 0.0
-        for k in ("preclose", "pre_close", "yclose"):
-            if node.get(k):
-                try:
-                    prev = float(node[k])
-                    break
-                except (TypeError, ValueError):
-                    pass
-
-        pts = []
-        for r in rows:
-            parts = str(r).split()
-            if len(parts) < 2:
-                continue
-            hhmm = parts[0]
-            if len(hhmm) != 4:
-                continue
-            try:
-                pts.append([f"{hhmm[:2]}:{hhmm[2:]}", round(float(parts[1]), 3)])
-            except ValueError:
-                continue
-        out = {"sym": sym, "kind": "stock", "prev": round(prev, 3),
-               "pts": pts, "avg": []}
+        # 美股分时已移走（美股看板在 桌面/美股盘前盘后，端口 8898）
+        raise ValueError('本服务只提供黄金(GC)与 A股ETF(SH/SZ)的分时')
 
     _MINLINE_CACHE[sym] = (now, out)
     return out
