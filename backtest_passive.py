@@ -35,17 +35,31 @@ MODE = "passive"      # passive=挂买一卖一等对手；active=主动吃对�
 
 
 def load(path):
-    """读采样文件，切成连续的段（断档超过 5 秒就断开），并剔除集合竞价"""
+    """读采样文件，切成连续的段（断档超过 5 秒就断开），并剔除集合竞价
+
+    兼容两种格式：
+      probe_*.csv  列名 gold_p/etf_p    （早期手动采样，0.25 秒）
+      ticks_*.csv  列名 comex/etf/bid/ask（引擎常驻落盘，0.5 秒，带盘口）
+    """
     rows = []
     with open(path, encoding="utf-8") as f:
-        for r in csv.DictReader(f):
-            if not r["etf_p"] or not r["gold_p"]:
+        rd = csv.DictReader(f)
+        cols = rd.fieldnames or []
+        if "etf_p" in cols:
+            gcol, ecol = "gold_p", "etf_p"
+        elif "etf" in cols:
+            gcol, ecol = "comex", "etf"
+        else:
+            raise SystemExit("认不出列名：%s" % cols)
+
+        for r in rd:
+            if not r.get(ecol) or not r.get(gcol):
                 continue
             try:
                 ts = float(r["ts"])
-                gold = float(r["gold_p"])
-                etf = float(r["etf_p"])
-            except ValueError:
+                gold = float(r[gcol])
+                etf = float(r[ecol])
+            except (TypeError, ValueError):
                 continue
             d = datetime.datetime.fromtimestamp(
                 ts, datetime.timezone(datetime.timedelta(hours=8)))
@@ -242,7 +256,12 @@ def backtest(seg, tag):
 if __name__ == "__main__":
     path = sys.argv[1] if len(sys.argv) > 1 else "log/probe_20261106.csv"
     if len(sys.argv) > 2:
-        MODE = sys.argv[2]
+        m = sys.argv[2].strip().lower()
+        # take / active / market 都表示「按现价成交，吃对手价」；
+        # 只有 passive 才是挂买一/卖一等对手。
+        # 【修】原来只认 == "active"，传 take 会静默跑成被动挂单，
+        #       回测结论和 README 写的命令对不上，白跑一遍还以为验证过了。
+        MODE = "passive" if m.startswith("pass") else "active"
     if len(sys.argv) > 3:
         K_ENTRY = float(sys.argv[3])
     segs = load(path)
